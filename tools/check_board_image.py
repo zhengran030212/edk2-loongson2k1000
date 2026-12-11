@@ -59,6 +59,28 @@ def sections(image, start, end):
         start = (following + 3) & ~3
 
 
+def has_loongarch64_dxe_core(volume):
+    for _, kind, data, end in files(volume):
+        if kind != 5:  # EFI_FV_FILETYPE_DXE_CORE
+            continue
+        for section_type, _, body, limit in sections(volume, data, end):
+            if section_type != 0x10:  # EFI_SECTION_PE32
+                continue
+            pe = volume[body:limit]
+            require(len(pe) >= 64 and pe[:2] == b"MZ", "invalid DXE core DOS header")
+            offset = little(pe[0x3c:0x40])
+            require(64 <= offset <= len(pe) - 26 and pe[offset:offset + 4] == b"PE\0\0",
+                    "invalid DXE core PE signature")
+            machine = little(pe[offset + 4:offset + 6])
+            optional_size = little(pe[offset + 20:offset + 22])
+            require(2 <= optional_size <= len(pe) - offset - 24, "invalid DXE optional header")
+            magic = little(pe[offset + 24:offset + 26])
+            require(machine == 0x6264 and magic == 0x20b, "DXE core must be LoongArch64 PE32+")
+            return True
+        raise ValueError("missing executable section in DXE core")
+    return False
+
+
 def check(image):
     require(len(image) == 0x360000, "expected the full 0x360000-byte board firmware")
     reset = image[:0x100000]
@@ -94,9 +116,9 @@ def check(image):
             nested = decoder.decompress(store[payload:limit], max_length=64 << 20)
             require(decoder.eof and not decoder.unused_data, "incomplete or oversized DXE stream")
             for inner, _, beginning, finish in sections(nested, 0, len(nested)):
-                if inner == 0x17 and any(f[1] == 5 for f in files(nested[beginning:finish])):
-                    return (f"reset -> SEC at {target:#x}; SPI PEIM within 1 MiB; "
-                            f"DXE core in {limit - payload:,}-byte LZMA stream at {0x100000 + payload:#x}")
+                if inner == 0x17 and has_loongarch64_dxe_core(nested[beginning:finish]):
+                    return (f"reset -> LoongArch64 SEC at {target:#x}; SPI PEIM within 1 MiB; "
+                            f"LoongArch64 PE32+ DXE core in {limit - payload:,}-byte LZMA stream at {0x100000 + payload:#x}")
     raise ValueError("missing DXE core in the SPI firmware volume")
 
 

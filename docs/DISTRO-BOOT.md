@@ -1,6 +1,12 @@
-# LS2K1000LA 教育派的公开 PMON 与发行版启动验证
+# LS2K1000LA 教育派的 64 位 EDK II 与发行版启动验证
 
-## 公开固件
+## 已验证的 64 位 EDK II
+
+两份系统的引导固件均为项目构建的板级 `UEFI.fd`。从实际测试件解析，复位指令跳到偏移 `0x2000` 的 SEC，其 TE 头机器码为 `0x6264`（LoongArch64）。从第二个固件卷解压出的 DXE Core 同样为 `0x6264`，PE 可选头魔数为 `0x020b`（PE32+）。两套原版系统都打印 `efi: EFI v2.7 by EDK II`。Alpine 从 `/sys/firmware/efi/fw_platform_size` 读到 `64`。板级 SEC 复用 PMON 来源的早期 DDR 初始化汇编，之后进入 EDK II 的 PEI、DXE 和 UEFI 启动管理器。
+
+在已检查的公开固件目录、板卡项目、GitHub 仓库检索和教学包中，未找到其他板主发布且板型与来源可核实的 **LS2K1000LA 教育派 64 位 EDK II 整片读件**。[龙芯公开固件目录](https://github.com/loongson/Firmware)
+
+## 找到的 PMON 参考件
 
 两份公开 PMON 的内嵌设备树均报告 `loongson,LS2K1000_PAI_UDB_V1_5`。在 LoongsonLab 的 `ls2k` 模型中分别冷启动，两份都输出了版本信息并进入 `PMON>`。
 
