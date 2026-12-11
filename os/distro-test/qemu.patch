@@ -1,0 +1,66 @@
+diff --git a/hw/ide/Kconfig b/hw/ide/Kconfig
+index ad308a9..5917358 100644
+--- a/hw/ide/Kconfig
++++ b/hw/ide/Kconfig
+@@ -63 +62,0 @@ config LS2K_AHCI
+-    default y if PCI_DEVICES
+diff --git a/hw/loongarch/Kconfig b/hw/loongarch/Kconfig
+index 4726960..84a8bba 100644
+--- a/hw/loongarch/Kconfig
++++ b/hw/loongarch/Kconfig
+@@ -2,0 +3 @@ config LOONGARCH_VIRT
++    select LOONGSON_LIOINTC
+diff --git a/hw/loongarch/meson.build b/hw/loongarch/meson.build
+index 84139c2..2dd48d3 100644
+--- a/hw/loongarch/meson.build
++++ b/hw/loongarch/meson.build
+@@ -5 +5 @@ loongarch_ss.add(files(
+-loongarch_ss.add(when: 'CONFIG_LOONGARCH_VIRT', if_true: [files('virt.c'), fdt])
++loongarch_ss.add(when: 'CONFIG_LOONGARCH_VIRT', if_true: [files('virt.c', 'edu-fixture.c'), fdt])
+diff --git a/target/loongarch/cpu.c b/target/loongarch/cpu.c
+index 931c38c..799e9a7 100644
+--- a/target/loongarch/cpu.c
++++ b/target/loongarch/cpu.c
+@@ -643,6 +643,8 @@ static void loongarch_cpu_reset_hold(Object *obj)
+-    for (n = 0; n < LOONGARCH_WATCHPOINT_NUMBER; n++) {
+-        env->CSR_WP[n][0] = 0;
+-        env->CSR_WP[n][1] = 0;
+-        env->CSR_WP[n][2] = 0;
+-        env->CSR_WP[n][3] = 0;
+-    }
++    env->CSR_WP0ADDR = 0;
++    env->CSR_WP0MASK = 0;
++    env->CSR_WP0CTL = 0;
++    env->CSR_WP0ASID = 0;
++    env->CSR_WP1ADDR = 0;
++    env->CSR_WP1MASK = 0;
++    env->CSR_WP1CTL = 0;
++    env->CSR_WP1ASID = 0;
+@@ -836,2 +838,2 @@ void loongarch_cpu_debug_excp_handler(CPUState *cs)
+-    LOONGARCHCPU *cpu = LOONGARCH_CPU(cs);
+-    CPULOONGARCHState *env = &cpu->env;
++    LoongArchCPU *cpu = LOONGARCH_CPU(cs);
++    CPULoongArchState *env = &cpu->env;
+@@ -850,12 +851,0 @@ void loongarch_cpu_debug_excp_handler(CPUState *cs)
+-bool loongarch_cpu_debug_check_breakpoint(CPUState *cs)
+-{
+-    LOONGARCHCPU *cpu = LOONGARCH_CPU(cs);
+-    CPULOONGARCHState *env = &cpu->env;
+-}
+-
+-bool loongarch_cpu_debug_check_watchpoint(CPUState *cs, CPUWatchpoint *wp)
+-{
+-    LOONGARCHCPU *cpu = LOONGARCH_CPU(cs);
+-    CPULOONGARCHState *env = &cpu->env;
+-}
+-
+@@ -873,2 +862,0 @@ static struct TCGCPUOps loongarch_tcg_ops = {
+-    .debug_check_breakpoint = loongarch_cpu_debug_check_breakpoint,
+-    .debug_check_watchpoint = loongarch_cpu_debug_check_watchpoint,
+diff --git a/target/loongarch/tcg/insn_trans/trans_vec.c.inc b/target/loongarch/tcg/insn_trans/trans_vec.c.inc
+index 92b1d22..ba5ca98 100644
+--- a/target/loongarch/tcg/insn_trans/trans_vec.c.inc
++++ b/target/loongarch/tcg/insn_trans/trans_vec.c.inc
+@@ -5129 +5129 @@ static bool do_vbsrl_v(DisasContext *ctx, arg_vv_i *a, uint32_t oprsz)
+-    if (!check_vec(ctx, 32)) {
++    if (!check_vec(ctx, oprsz)) {

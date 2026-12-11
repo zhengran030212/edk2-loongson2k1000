@@ -50,6 +50,8 @@ LS2K_74beb5e84adde3e4
 
 ## 原厂备份与实机边界
 
+另一次复核找到了两份板型匹配的公开 PMON，并在组合模拟中启动了 Debian 和 Alpine 的原版发行介质。[版本、哈希与启动证据](DISTRO-BOOT.md)
+
 板主确认原始 4 MiB 读件已删除。交接文档记载的 MD5 为 `d1d3da6bcea4067bb5b67f54e1f3415d`。仓库历史和检查的七个 Release 中未找到对应整片。公开的 `PAI_UDB_V1_5` PMON 文件有 1,044,980 字节，SHA-256 为 `90c03c380f446efc8967eeb28d2c4a6ff814874a7578eb003b7e16b56d6777f3`，补齐为 4 MiB 后 MD5 仍与记录不同。[公开参考件](https://github.com/loongson-community/pmon-ls2k1000la/blob/41760e8f600fd5cbdd3f34499b19c76e143e5380/zloader/gzrom-dtb.bin)
 
 厂商模型和公开 PMON 都会输出 `Leveling failed!`。模拟器提供可工作的 RAM 和显示控制器，未仿真板上的 SII9022A HDMI 发射器。本次验证使用一个在线 CPU，第二核、真实 DDR 训练、物理 HDMI、NOR 掉电写入和实板冷启动仍待板上验证。[程序区和保留区布局](FLASHING.md)

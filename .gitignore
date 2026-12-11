@@ -2,3 +2,4 @@
 Build/
 edk2/
 *.log
+os/distro-test/__pycache__/
