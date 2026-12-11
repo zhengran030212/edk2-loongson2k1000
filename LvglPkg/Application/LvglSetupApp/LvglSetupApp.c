@@ -9,7 +9,7 @@
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
 
-#include <Uefi.h>
+#include <PiDxe.h>
 
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
@@ -25,6 +25,7 @@
 
 #include <Guid/GlobalVariable.h>
 #include <Protocol/GraphicsOutput.h>
+#include <Protocol/MpService.h>
 
 /* ------------------------------------------------------------------ */
 /* Fonts: generated from Noto Sans SC (SIL OFL) with lv_font_conv      */
@@ -33,18 +34,18 @@ LV_FONT_DECLARE (lv_font_ls_setup_16);
 LV_FONT_DECLARE (lv_font_ls_setup_24);
 
 /* ------------------------------------------------------------------ */
-/* Palette - dark navy with gold accents (matches the boot splash)     */
+/* Palette for the firmware setup console     */
 /* ------------------------------------------------------------------ */
-#define CLR_BG_TOP     lv_color_hex (0x0A1024)
-#define CLR_BG_BOT     lv_color_hex (0x1D2A52)
-#define CLR_SIDEBAR    lv_color_hex (0x121A33)
-#define CLR_CARD       lv_color_hex (0x18213C)
-#define CLR_CARD_EDGE  lv_color_hex (0x2C3A63)
-#define CLR_ACCENT     lv_color_hex (0xF0B450)
-#define CLR_ACCENT_DIM lv_color_hex (0x6B5330)
-#define CLR_TEXT       lv_color_hex (0xF2F5FF)
-#define CLR_MUTED      lv_color_hex (0x9AA6C8)
-#define CLR_OK         lv_color_hex (0x74D68A)
+#define CLR_BG_TOP     lv_color_hex (0xf2f3ed)
+#define CLR_BG_BOT     lv_color_hex (0xf2f3ed)
+#define CLR_SIDEBAR    lv_color_hex (0x16332e)
+#define CLR_CARD       lv_color_hex (0xfdfdf8)
+#define CLR_CARD_EDGE  lv_color_hex (0xd3dcd2)
+#define CLR_ACCENT     lv_color_hex (0x176854)
+#define CLR_ACCENT_DIM lv_color_hex (0xd6eadb)
+#define CLR_TEXT       lv_color_hex (0x18352e)
+#define CLR_MUTED      lv_color_hex (0x526a60)
+#define CLR_OK         lv_color_hex (0x146848)
 
 /* ------------------------------------------------------------------ */
 /* CPU overclocking - shared with Platform/Loongson/Loongson2K1000Pkg  */
@@ -70,6 +71,7 @@ STATIC UINT8  mOcSel;
 
 STATIC lv_obj_t  *mNavBtn[NAV_COUNT];
 STATIC lv_obj_t  *mNavLabel[NAV_COUNT];
+STATIC lv_obj_t  *mNavIcon[NAV_COUNT];
 STATIC lv_obj_t  *mPage[NAV_COUNT];
 STATIC lv_obj_t  *mStatusLabel;
 
@@ -150,12 +152,12 @@ OcSelLoad (
 }
 
 STATIC
-VOID
+EFI_STATUS
 OcSelSave (
   IN UINT8  Index
   )
 {
-  gRT->SetVariable (
+  return gRT->SetVariable (
          OC_VAR_NAME,
          (EFI_GUID *)&mOcVarGuid,
          EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
@@ -232,14 +234,8 @@ ResolutionText (
     return;
   }
 
-  AsciiSPrint (
-    Buffer,
-    BufferSize,
-    "%u x %u  (%u bpp)",
-    Gop->Mode->Info->HorizontalResolution,
-    Gop->Mode->Info->VerticalResolution,
-    Gop->Mode->Info->PixelFormat == PixelBlueGreenRedReserved8BitPerColor ? 32 : 16
-    );
+  AsciiSPrint (Buffer, BufferSize, "%u x %u", Gop->Mode->Info->HorizontalResolution,
+               Gop->Mode->Info->VerticalResolution);
 }
 
 STATIC
@@ -312,7 +308,7 @@ MakeCard (
   lv_obj_set_height (Card, LV_SIZE_CONTENT);
   lv_obj_set_style_bg_color (Card, CLR_CARD, 0);
   lv_obj_set_style_bg_opa (Card, LV_OPA_COVER, 0);
-  lv_obj_set_style_radius (Card, 14, 0);
+  lv_obj_set_style_radius (Card, 6, 0);
   lv_obj_set_style_border_width (Card, 1, 0);
   lv_obj_set_style_border_color (Card, CLR_CARD_EDGE, 0);
   lv_obj_set_style_pad_all (Card, 18, 0);
@@ -355,7 +351,7 @@ AddInfoRow (
   lv_obj_remove_flag (Row, LV_OBJ_FLAG_SCROLLABLE);
 
   KeyLabel = MakeLabel (Row, Key, &lv_font_ls_setup_16, CLR_MUTED);
-  lv_obj_set_width (KeyLabel, 260);
+  lv_obj_set_width (KeyLabel, lv_pct (36));
   ValLabel = MakeLabel (Row, Value, &lv_font_ls_setup_16, CLR_TEXT);
   lv_obj_set_flex_grow (ValLabel, 1);
 }
@@ -370,13 +366,8 @@ UpdateStatusBar (
   CHAR8  Res[64];
 
   ResolutionText (Res, sizeof (Res));
-  AsciiSPrint (
-    Text,
-    sizeof (Text),
-    "%u MHz  ·  %a",
-    mOcFreq[mOcSel],
-    Res
-    );
+  AsciiSPrint (Text, sizeof (Text), "UEFI %u.%02u   /   %a",
+               gST->Hdr.Revision >> 16, (gST->Hdr.Revision & 0xffff) / 10, Res);
   if (mStatusLabel != NULL) {
     lv_label_set_text (mStatusLabel, Text);
   }
@@ -427,7 +418,7 @@ UpdateFocusStyles (
 
     if (mFocusKind[Index] == FOCUS_NAV) {
       lv_obj_set_style_border_width (mFocusObj[Index], Focused ? 2 : 0, 0);
-      lv_obj_set_style_border_color (mFocusObj[Index], CLR_TEXT, 0);
+      lv_obj_set_style_border_color (mFocusObj[Index], lv_color_hex (0x9de8bc), 0);
     } else {
       lv_obj_set_style_border_width (mFocusObj[Index], Focused ? 2 : 1, 0);
       lv_obj_set_style_border_color (
@@ -479,14 +470,11 @@ RestyleNav (
   UINTN  Index;
 
   for (Index = 0; Index < NAV_COUNT; Index++) {
-    if (Index == Active) {
-      lv_obj_set_style_bg_color (mNavBtn[Index], CLR_ACCENT, 0);
-      lv_obj_set_style_bg_opa (mNavBtn[Index], LV_OPA_COVER, 0);
-      lv_obj_set_style_text_color (mNavLabel[Index], lv_color_hex (0x101828), 0);
-    } else {
-      lv_obj_set_style_bg_opa (mNavBtn[Index], LV_OPA_TRANSP, 0);
-      lv_obj_set_style_text_color (mNavLabel[Index], CLR_TEXT, 0);
-    }
+    lv_color_t Color = lv_color_hex (Index == Active ? 0x143d30 : 0xe1eee3);
+    lv_obj_set_style_bg_color (mNavBtn[Index], lv_color_hex (0xbbeacc), 0);
+    lv_obj_set_style_bg_opa (mNavBtn[Index], Index == Active ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lv_obj_set_style_text_color (mNavLabel[Index], Color, 0);
+    lv_obj_set_style_text_color (mNavIcon[Index], Color, 0);
   }
 }
 
@@ -541,8 +529,12 @@ OcSelect (
     return;
   }
 
+  if (EFI_ERROR (OcSelSave ((UINT8)Index))) {
+    lv_label_set_text (mOcNotice, "设置失败。");
+    return;
+  }
+
   mOcSel = (UINT8)Index;
-  OcSelSave (mOcSel);
   RestyleOcOptions ();
   UpdateStatusBar ();
   UpdateOcSummary ();
@@ -770,7 +762,6 @@ BuildPageOverclock (
   RestyleOcOptions ();
 
   mOcNotice = MakeLabel (Card, "选择一个频率，设置会立即保存，并在下次启动时应用。", &lv_font_ls_setup_16, CLR_OK);
-  lv_label_set_text (mOcNotice, "选择一个频率，设置会立即保存，并在下次启动时应用。");
 
   Card = MakeCard (Page, "说明");
   Hint = MakeLabel (
@@ -885,28 +876,65 @@ BuildPageSystem (
   CHAR8     Text[128];
   CHAR8     Res[64];
 
-  Card = MakeCard (Page, "处理器");
-  AddInfoRow (Card, "型号", "龙芯 LA264 双核处理器");
-  AsciiSPrint (Text, sizeof (Text), "%u MHz", mOcFreq[mOcSel]);
-  AddInfoRow (Card, "主频", Text);
-  AddInfoRow (Card, "指令集架构", "LoongArch64（龙架构）");
-  AddInfoRow (Card, "核心数量", "2");
+  EFI_MP_SERVICES_PROTOCOL *Mp;
+  UINTN Total, Enabled;
+  lv_obj_t *Hero, *Heading, *Arch, *Chip, *Pad, *Die;
+  INT32 Width = lv_display_get_horizontal_resolution (lv_display_get_default ());
+  UINTN Index;
 
-  Card = MakeCard (Page, "内存");
-  AsciiSPrint (Text, sizeof (Text), "%lu MB", TotalMemoryMb ());
-  AddInfoRow (Card, "可用容量", Text);
-  AddInfoRow (Card, "类型", "DDR3（板载）");
+  Hero = lv_obj_create (Page);
+  lv_obj_set_size (Hero, lv_pct (100), Width < 800 ? 92 : 124);
+  lv_obj_set_style_bg_color (Hero, lv_color_hex (0x244e42), 0);
+  lv_obj_set_style_radius (Hero, 6, 0);
+  lv_obj_set_style_border_width (Hero, 0, 0);
+  lv_obj_set_style_pad_all (Hero, 18, 0);
+  lv_obj_remove_flag (Hero, LV_OBJ_FLAG_SCROLLABLE);
+  Heading = MakeLabel (Hero, "处理器  /  ISA", &lv_font_ls_setup_16, lv_color_hex (0xbbeacc));
+  lv_obj_align (Heading, LV_ALIGN_TOP_LEFT, 0, 0);
+  Arch = MakeLabel (Hero, "LoongArch64", Width < 800 ? &lv_font_montserrat_24 : &lv_font_montserrat_40,
+                    lv_color_hex (0xffffff));
+  lv_obj_align (Arch, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
-  Card = MakeCard (Page, "固件");
-  AddInfoRow (Card, "固件名称", "Loongson 2K1000LA EDK II");
-  AddInfoRow (Card, "版本", "v0.3.1");
-  AddInfoRow (Card, "图形界面", "LVGL（LvglPkg）");
-  AddInfoRow (Card, "许可协议", "BSD-2-Clause-Patent");
+  if (Width >= 800) {
+    Chip = lv_obj_create (Hero);
+    lv_obj_remove_style_all (Chip);
+    lv_obj_set_size (Chip, 86, 78);
+    lv_obj_align (Chip, LV_ALIGN_RIGHT_MID, -6, 0);
+    lv_obj_remove_flag (Chip, LV_OBJ_FLAG_SCROLLABLE);
+    for (Index = 0; Index < 24; ++Index) {
+      UINTN Side = Index / 6, Offset = (Index % 6) * 9;
+      Pad = lv_obj_create (Chip);
+      lv_obj_remove_style_all (Pad);
+      lv_obj_set_style_bg_color (Pad, lv_color_hex (0x91c8a3), 0);
+      lv_obj_set_style_bg_opa (Pad, LV_OPA_COVER, 0);
+      lv_obj_set_size (Pad, Side < 2 ? 4 : 7, Side < 2 ? 7 : 4);
+      lv_obj_set_pos (Pad, Side < 2 ? 18 + Offset : (Side == 2 ? 0 : 79),
+                      Side < 2 ? (Side == 0 ? 0 : 71) : 14 + Offset);
+    }
+    Die = lv_obj_create (Chip);
+    lv_obj_set_size (Die, 70, 62);
+    lv_obj_center (Die);
+    lv_obj_set_style_radius (Die, 4, 0);
+    lv_obj_set_style_border_color (Die, lv_color_hex (0xa8d7b8), 0);
+    lv_obj_set_style_bg_color (Die, lv_color_hex (0x32624f), 0);
+    lv_obj_set_style_pad_all (Die, 0, 0);
+    lv_obj_remove_flag (Die, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_center (MakeLabel (Die, "LA64", &lv_font_montserrat_16, lv_color_hex (0xe2f4e6)));
+  }
 
-  Card = MakeCard (Page, "显示");
+  Card = MakeCard (Page, "系统信息");
+  if (!EFI_ERROR (gBS->LocateProtocol (&gEfiMpServiceProtocolGuid, NULL, (VOID **)&Mp)) &&
+      !EFI_ERROR (Mp->GetNumberOfProcessors (Mp, &Total, &Enabled))) {
+    AsciiSPrint (Text, sizeof (Text), "%u / %u", (UINT32)Enabled, (UINT32)Total);
+    AddInfoRow (Card, "核心数量", Text);
+  }
+  AsciiSPrint (Text, sizeof (Text), "%lu MiB", TotalMemoryMb ());
+  AddInfoRow (Card, "可用内存", Text);
   ResolutionText (Res, sizeof (Res));
   AddInfoRow (Card, "当前分辨率", Res);
-  AddInfoRow (Card, "输出接口", "HDMI（SII9022A）");
+  AddInfoRow (Card, "图形界面", "LVGL / GOP");
+  AsciiSPrint (Text, sizeof (Text), "%u", (UINT32)BootOptionCount ());
+  AddInfoRow (Card, "启动选项", Text);
 }
 
 STATIC
@@ -922,7 +950,7 @@ BuildPageDisplay (
   ResolutionText (Res, sizeof (Res));
   AddInfoRow (Card, "分辨率", Res);
   AddInfoRow (Card, "自适应", "固件自动选择最大文本模式");
-  AddInfoRow (Card, "界面主题", "深色 · 金色强调");
+  AddInfoRow (Card, "界面主题", "Jade");
 
   Card = MakeCard (Page, "语言");
   AddInfoRow (Card, "界面语言", "简体中文");
@@ -1022,7 +1050,7 @@ BuildPage (
   lv_obj_set_style_pad_all (Page, 0, 0);
   lv_obj_set_style_pad_row (Page, 12, 0);
   lv_obj_set_flex_flow (Page, LV_FLEX_FLOW_COLUMN);
-  lv_obj_remove_flag (Page, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scroll_dir (Page, LV_DIR_VER);
 
   MakeLabel (Page, Title, &lv_font_ls_setup_24, CLR_TEXT);
   if (SubTitle != NULL) {
@@ -1048,6 +1076,11 @@ LvglSetupMain (
   lv_obj_t    *Hint;
   lv_indev_t  *Indev;
   UINTN       Index;
+  INT32       Width = lv_display_get_horizontal_resolution (lv_display_get_default ());
+  STATIC CONST CHAR8 *Icons[NAV_COUNT] = {
+    LV_SYMBOL_HOME, LV_SYMBOL_SETTINGS, LV_SYMBOL_DRIVE,
+    LV_SYMBOL_IMAGE, LV_SYMBOL_LIST, LV_SYMBOL_FILE
+  };
 
   mOcSel      = OcSelLoad ();
   mActivePage = 0;
@@ -1076,7 +1109,7 @@ LvglSetupMain (
   Root = lv_screen_active ();
   lv_obj_set_style_bg_color (Root, CLR_BG_TOP, 0);
   lv_obj_set_style_bg_grad_color (Root, CLR_BG_BOT, 0);
-  lv_obj_set_style_bg_grad_dir (Root, LV_GRAD_DIR_VER, 0);
+  lv_obj_set_style_bg_grad_dir (Root, LV_GRAD_DIR_NONE, 0);
   lv_obj_set_style_bg_opa (Root, LV_OPA_COVER, 0);
   lv_obj_set_style_pad_all (Root, 0, 0);
   lv_obj_set_flex_flow (Root, LV_FLEX_FLOW_COLUMN);
@@ -1085,8 +1118,9 @@ LvglSetupMain (
   /* ---- header ---- */
   Header = lv_obj_create (Root);
   lv_obj_set_width (Header, lv_pct (100));
-  lv_obj_set_height (Header, 76);
-  lv_obj_set_style_bg_opa (Header, LV_OPA_TRANSP, 0);
+  lv_obj_set_height (Header, Width < 800 ? 50 : 68);
+  lv_obj_set_style_bg_color (Header, lv_color_hex (0x102c27), 0);
+  lv_obj_set_style_bg_opa (Header, LV_OPA_COVER, 0);
   lv_obj_set_style_border_width (Header, 0, 0);
   lv_obj_set_style_pad_all (Header, 0, 0);
   lv_obj_set_style_pad_left (Header, 24, 0);
@@ -1101,13 +1135,14 @@ LvglSetupMain (
   lv_obj_set_style_border_width (TitleBox, 0, 0);
   lv_obj_set_style_pad_all (TitleBox, 0, 0);
   lv_obj_set_style_pad_row (TitleBox, 2, 0);
-  lv_obj_set_flex_flow (TitleBox, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_flow (TitleBox, LV_FLEX_FLOW_ROW);
+  lv_obj_set_style_pad_column (TitleBox, 20, 0);
+  lv_obj_set_flex_align (TitleBox, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_remove_flag (TitleBox, LV_OBJ_FLAG_SCROLLABLE);
 
-  MakeLabel (TitleBox, "固件设置中心", &lv_font_ls_setup_24, CLR_TEXT);
-  MakeLabel (TitleBox, "LOONGSON 2K1000LA  ·  EDK II 固件设置", &lv_font_ls_setup_16, CLR_ACCENT);
-
-  mStatusLabel = MakeLabel (Header, "", &lv_font_ls_setup_16, CLR_MUTED);
+  MakeLabel (TitleBox, "Loongson", &lv_font_montserrat_24, lv_color_hex (0xbbeacc));
+  MakeLabel (TitleBox, "固件设置", &lv_font_ls_setup_16, lv_color_hex (0xf3f7ef));
+  mStatusLabel = MakeLabel (Header, "", &lv_font_montserrat_14, lv_color_hex (0xc8dace));
   UpdateStatusBar ();
 
   /* ---- body ---- */
@@ -1123,16 +1158,16 @@ LvglSetupMain (
 
   /* sidebar */
   Sidebar = lv_obj_create (Body);
-  lv_obj_set_width (Sidebar, 220);
+  lv_obj_set_width (Sidebar, Width < 800 ? 140 : 184);
   lv_obj_set_height (Sidebar, lv_pct (100));
   lv_obj_set_style_bg_color (Sidebar, CLR_SIDEBAR, 0);
-  lv_obj_set_style_bg_opa (Sidebar, LV_OPA_60, 0);
+  lv_obj_set_style_bg_opa (Sidebar, LV_OPA_COVER, 0);
   lv_obj_set_style_radius (Sidebar, 0, 0);
   lv_obj_set_style_border_width (Sidebar, 0, 0);
   lv_obj_set_style_pad_all (Sidebar, 14, 0);
   lv_obj_set_style_pad_row (Sidebar, 8, 0);
   lv_obj_set_flex_flow (Sidebar, LV_FLEX_FLOW_COLUMN);
-  lv_obj_remove_flag (Sidebar, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_scroll_dir (Sidebar, LV_DIR_VER);
 
   for (Index = 0; Index < NAV_COUNT; Index++) {
     lv_obj_t  *Btn;
@@ -1140,15 +1175,18 @@ LvglSetupMain (
     Btn = lv_button_create (Sidebar);
     lv_obj_set_width (Btn, lv_pct (100));
     lv_obj_set_height (Btn, 46);
-    lv_obj_set_style_radius (Btn, 12, 0);
+    lv_obj_set_style_radius (Btn, 4, 0);
     lv_obj_set_style_border_width (Btn, 0, 0);
     lv_obj_set_style_bg_opa (Btn, LV_OPA_TRANSP, 0);
     lv_obj_set_style_shadow_width (Btn, 0, 0);
     lv_obj_add_event_cb (Btn, NavClickHandler, LV_EVENT_CLICKED, NULL);
 
+    mNavIcon[Index] = MakeLabel (Btn, Icons[Index], &lv_font_montserrat_16, CLR_TEXT);
+    lv_obj_set_style_pad_all (Btn, 0, 0);
+    lv_obj_align (mNavIcon[Index], LV_ALIGN_LEFT_MID, 12, 0);
     mNavBtn[Index]   = Btn;
     mNavLabel[Index] = MakeLabel (Btn, mNavText[Index], &lv_font_ls_setup_16, CLR_TEXT);
-    lv_obj_align (mNavLabel[Index], LV_ALIGN_LEFT_MID, 16, 0);
+    lv_obj_align (mNavLabel[Index], LV_ALIGN_LEFT_MID, 39, 0);
   }
 
   /* content */
@@ -1157,11 +1195,11 @@ LvglSetupMain (
   lv_obj_set_height (Content, lv_pct (100));
   lv_obj_set_style_bg_opa (Content, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width (Content, 0, 0);
-  lv_obj_set_style_pad_all (Content, 18, 0);
+  lv_obj_set_style_pad_all (Content, Width < 800 ? 12 : 22, 0);
   lv_obj_set_flex_flow (Content, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_scroll_dir (Content, LV_DIR_VER);
 
-  mPage[0] = BuildPage (Content, "系统信息", "处理器、内存与固件概览");
+  mPage[0] = BuildPage (Content, "系统信息", NULL);
   BuildPageSystem (mPage[0]);
 
   mPage[1] = BuildPage (Content, "性能与超频", "调整 CPU 主频（下次启动生效）");
@@ -1182,12 +1220,14 @@ LvglSetupMain (
   /* ---- footer ---- */
   Footer = lv_obj_create (Root);
   lv_obj_set_width (Footer, lv_pct (100));
-  lv_obj_set_height (Footer, 48);
+  lv_obj_set_height (Footer, 36);
   lv_obj_set_style_bg_opa (Footer, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width (Footer, 0, 0);
-  lv_obj_set_style_pad_left (Footer, 24, 0);
-  lv_obj_set_style_pad_right (Footer, 24, 0);
+  lv_obj_set_style_border_side (Footer, LV_BORDER_SIDE_TOP, 0);
+  lv_obj_set_style_border_width (Footer, 1, 0);
+  lv_obj_set_style_border_color (Footer, CLR_CARD_EDGE, 0);
   lv_obj_set_style_pad_all (Footer, 0, 0);
+  lv_obj_set_style_pad_left (Footer, 20, 0);
+  lv_obj_set_style_pad_right (Footer, 20, 0);
   lv_obj_set_flex_flow (Footer, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align (Footer, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_remove_flag (Footer, LV_OBJ_FLAG_SCROLLABLE);

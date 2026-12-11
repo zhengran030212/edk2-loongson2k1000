@@ -19,6 +19,7 @@
 [Packages]
   MdePkg/MdePkg.dec
   OvmfPkg/OvmfPkg.dec
+  MdeModulePkg/MdeModulePkg.dec
   Platform/Loongson/Loongson2K1000Pkg/Loongson2K1000Pkg.dec
 
 [LibraryClasses]
@@ -26,6 +27,5 @@
   PcdLib
 
 [FixedPcd]
-  gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiNorBaseAddress
-  gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiNorVarStoreOffset
+  gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageVariableBase64
   gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiNorVarStoreSize

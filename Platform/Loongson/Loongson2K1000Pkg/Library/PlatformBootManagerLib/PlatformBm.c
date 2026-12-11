@@ -29,20 +29,12 @@
 #include <Guid/EventGroup.h>
 #include <Guid/GlobalVariable.h>
 #include <Guid/RootBridgesConnectedEventGroup.h>
+#include <Guid/Fdt.h>
 #include <Guid/FdtHob.h>
 #include <Guid/SerialPortLibVendor.h>
 #include <Library/PlatformBootManagerCommonLib.h>
 
 #include "PlatformBm.h"
-
-//
-// EFI configuration table GUID under which the platform FDT is published
-// (same GUID as EmbeddedPkg's gFdtTableGuid).
-//
-STATIC CONST EFI_GUID mFdtTableGuid = {
-  0xb1b621d5, 0xf19c, 0x41a5,
-  { 0x83, 0x0e, 0x13, 0xb8, 0x44, 0x0c, 0x9a, 0x9c }
-};
 
 //
 // LvglSetupApp.efi (LvglPkg): the graphical setup center, registered as the
@@ -61,17 +53,17 @@ PublishFdtConfigurationTable (
 {
   EFI_HOB_GUID_TYPE  *GuidHob;
   VOID               *Fdt;
+  EFI_STATUS         Status;
 
   GuidHob = GetFirstGuidHob (&gFdtHobGuid);
-  if (GuidHob == NULL) {
-    DEBUG ((DEBUG_WARN, "%a: no FDT HOB, firmware DTB not published\n", __func__));
+  if ((GuidHob == NULL) || (GET_GUID_HOB_DATA_SIZE (GuidHob) != sizeof (UINT64))) {
+    DEBUG ((DEBUG_ERROR, "%a: missing device tree address in HOB\n", __func__));
     return;
   }
 
-  Fdt = *(VOID **)((UINT8 *)GuidHob + sizeof (EFI_HOB_GUID_TYPE));
-  if (Fdt != NULL) {
-    gBS->InstallConfigurationTable ((EFI_GUID *)&mFdtTableGuid, Fdt);
-  }
+  Fdt    = (VOID *)(UINTN)*(UINT64 *)GET_GUID_HOB_DATA (GuidHob);
+  Status = gBS->InstallConfigurationTable (&gFdtTableGuid, Fdt);
+  DEBUG ((DEBUG_INFO, "%a: OS device tree %p: %r\n", __func__, Fdt, Status));
 }
 
 #define DP_NODE_LEN(Type)  { (UINT8)sizeof (Type), (UINT8)(sizeof (Type) >> 8) }
@@ -985,6 +977,34 @@ PlatformBootManagerBeforeConsole (
   // Register platform-specific boot options and keyboard shortcuts.
   //
   PlatformRegisterOptionsAndKeys ();
+  //
+  // F3 opens the LVGL application directly. F2 and Esc remain available
+  // for the standard boot menu on a serial-only console.
+  //
+  {
+    UINTN Count, Index;
+    EFI_DEVICE_PATH_PROTOCOL *Node;
+    EFI_INPUT_KEY Key = { SCAN_F3, CHAR_NULL };
+    EFI_BOOT_MANAGER_LOAD_OPTION *Options = EfiBootManagerGetLoadOptions (&Count, LoadOptionTypeBoot);
+
+    for (Index = 0; Index < Count; ++Index) {
+      for (Node = Options[Index].FilePath; !IsDevicePathEnd (Node); Node = NextDevicePathNode (Node)) {
+        if ((DevicePathType (Node) == MEDIA_DEVICE_PATH) &&
+            (DevicePathSubType (Node) == MEDIA_PIWG_FW_FILE_DP) &&
+            (DevicePathNodeLength (Node) == sizeof (MEDIA_FW_VOL_FILEPATH_DEVICE_PATH)) &&
+            CompareGuid (&((MEDIA_FW_VOL_FILEPATH_DEVICE_PATH *)Node)->FvFileName, &mLvglSetupAppFileGuid)) {
+          Status = EfiBootManagerAddKeyOptionVariable (NULL, (UINT16)Options[Index].OptionNumber, 0, &Key, NULL);
+          if ((Status != EFI_ALREADY_STARTED) && EFI_ERROR (Status)) {
+            DEBUG ((DEBUG_WARN, "LVGL setup hotkey: %r\n", Status));
+          }
+          break;
+        }
+      }
+    }
+    if (Options != NULL) {
+      EfiBootManagerFreeLoadOptions (Options, Count);
+    }
+  }
 
   //
   // At this point, VIRTIO_DEVICE_PROTOCOL instances exist only for Virtio MMIO
@@ -1075,6 +1095,10 @@ PlatformPreferGraphicsConsole (
 
   HandleBuffer       = NULL;
   GraphicsDevicePath = NULL;
+
+  if (FixedPcdGetBool (PcdKeepSerialConsole)) {
+    return;
+  }
 
   Status = gBS->LocateHandleBuffer (
                   ByProtocol,

@@ -87,7 +87,7 @@
 #define UART_MIRROR_GUARD  0x800
 
 #define UART_BASE          ((UINTN)LS_MMIO_UNCACHED (LS2K_CONSOLE_BASE))
-#define UART_MIRROR0_BASE  ((UINTN)LS_MMIO_UNCACHED (LS2K_CONSOLE_MIRROR0_BASE))
+#define UART_MIRROR0_BASE  (LS2K_CONSOLE_MIRROR0_BASE ? (UINTN)LS_MMIO_UNCACHED (LS2K_CONSOLE_MIRROR0_BASE) : 0)
 
 /**
   Program the divisor latches for a given baud rate.
@@ -130,36 +130,19 @@ UartSetBaudAt (
   return Written;
 }
 
-/**
-  Take one byte from the first console port that has one.
-
-  @param[out]  Byte  Receives the byte when one was available.
-
-  @return  1 when a byte was returned, 0 when every port was empty.
-**/
+/* Inspect LSR only. SerialDxe polls before calling Read; reading RBR
+   here would consume the character before the shell gets it. */
 STATIC
 UINTN
-UartGetByte (
-  OUT UINT8  *Byte
-  )
+ReadyPort (VOID)
 {
-  UINTN  Ports[2];
-  UINTN  Index;
-
-  Ports[0] = UART_BASE;
-  Ports[1] = UART_MIRROR0_BASE;
-
-  for (Index = 0; Index < 2; Index++) {
-    if (Ports[Index] == 0) {
-      continue;
-    }
-
-    if ((MmioRead8 (Ports[Index] + UART_LSR) & UART_LSR_DATA_READY) != 0) {
-      *Byte = MmioRead8 (Ports[Index] + UART_RBR);
-      return 1;
-    }
+  if ((MmioRead8 (UART_BASE + UART_LSR) & UART_LSR_DATA_READY) != 0) {
+    return UART_BASE;
   }
-
+  if ((UART_MIRROR0_BASE != 0) &&
+      ((MmioRead8 (UART_MIRROR0_BASE + UART_LSR) & UART_LSR_DATA_READY) != 0)) {
+    return UART_MIRROR0_BASE;
+  }
   return 0;
 }
 
@@ -204,75 +187,45 @@ SerialPortInitialize (
   return RETURN_SUCCESS;
 }
 
-/**
-  Write data to the serial device.  Polled, so it is safe in every phase,
-  including SEC where no interrupts are available yet.
-
-  @param[in]  Buffer         Pointer to the data to write.
-  @param[in]  NumberOfBytes  Number of bytes to write.
-
-  @return  Number of bytes actually written.
-**/
+/* Retry a silent port on the next message. Each port has its own bounded
+   wait so an absent mirror cannot stall every character in a DEBUG log. */
+STATIC
 UINTN
-EFIAPI
-SerialPortWrite (
-  IN UINT8  *Buffer,
-  IN UINTN  NumberOfBytes
-  )
+WritePort (UINTN Base, CONST UINT8 *Buffer, UINTN Size)
 {
-  UINTN   Index;
-  UINTN   Base;
-  UINTN   Mirror;
-  UINTN   Mirrors[1];
+  UINTN Index;
+  UINTN Poll;
 
-  if ((Buffer == NULL) || (NumberOfBytes == 0)) {
-    return 0;
-  }
-
-  for (Index = 0; Index < NumberOfBytes; Index++) {
-    //
-    // Primary port: bounded poll as well.  It is UART0 (RS232) today, which
-    // answers at reset, but an unbounded wait here means one bad clock gate
-    // or one wrong base address hangs the whole firmware on the first
-    // character - exactly the failure this library exists to prevent.
-    //
-    UINT32  Guard;
-
-    Guard = UART_MIRROR_GUARD;
-    while ((MmioRead8 (UART_BASE + UART_LSR) & UART_LSR_THR_EMPTY) == 0) {
-      if (--Guard == 0) {
+  for (Index = 0; Index < Size; ++Index) {
+    for (Poll = 0; Poll < UART_MIRROR_GUARD; ++Poll) {
+      if ((MmioRead8 (Base + UART_LSR) & UART_LSR_THR_EMPTY) != 0) {
         break;
       }
     }
-
-    MmioWrite8 (UART_BASE + UART_THR, Buffer[Index]);
-
-    //
-    // Mirrors: best effort.  A UART whose clock gate is off can report a
-    // status register that never becomes ready, so bound the wait instead of
-    // blocking the whole firmware on it.
-    //
-    Mirrors[0] = UART_MIRROR0_BASE;
-    for (Mirror = 0; Mirror < 1; Mirror++) {
-      UINT32  Guard;
-
-      Base = Mirrors[Mirror];
-      if (Base == 0) {
-        continue;
-      }
-
-      Guard = UART_MIRROR_GUARD;
-      while ((MmioRead8 (Base + UART_LSR) & UART_LSR_THR_EMPTY) == 0) {
-        if (--Guard == 0) {
-          break;
-        }
-      }
-
-      MmioWrite8 (Base + UART_THR, Buffer[Index]);
+    if (Poll == UART_MIRROR_GUARD) {
+      break;
     }
+    MmioWrite8 (Base + UART_THR, Buffer[Index]);
   }
+  return Index;
+}
 
-  return NumberOfBytes;
+UINTN
+EFIAPI
+SerialPortWrite (IN UINT8 *Buffer, IN UINTN NumberOfBytes)
+{
+  UINTN Primary;
+  UINTN Mirror;
+
+  if (Buffer == NULL) {
+    return 0;
+  }
+  Primary = WritePort (UART_BASE, Buffer, NumberOfBytes);
+  Mirror = 0;
+  if (UART_MIRROR0_BASE != 0) {
+    Mirror = WritePort (UART_MIRROR0_BASE, Buffer, NumberOfBytes);
+  }
+  return MAX (Primary, Mirror);
 }
 
 /**
@@ -301,9 +254,11 @@ SerialPortRead (
   // whichever pair of pins was convenient.
   //
   for (Index = 0; Index < NumberOfBytes; Index++) {
-    if (UartGetByte (&Buffer[Index]) == 0) {
+    UINTN Base = ReadyPort ();
+    if (Base == 0) {
       break;
     }
+    Buffer[Index] = MmioRead8 (Base + UART_RBR);
   }
 
   return Index;
@@ -321,9 +276,7 @@ SerialPortPoll (
   VOID
   )
 {
-  UINT8  Byte;
-
-  return UartGetByte (&Byte) != 0;
+  return ReadyPort () != 0;
 }
 
 /**

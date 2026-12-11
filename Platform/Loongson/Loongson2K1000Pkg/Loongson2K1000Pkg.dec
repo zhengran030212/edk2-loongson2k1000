@@ -18,7 +18,11 @@
 [Guids]
   gLoongson2K1000TokenSpaceGuid = { 0x7c8e1f2b, 0x4a3c, 0x4d4e, { 0x9d, 0x4e, 0x5f, 0x6a, 0x7b, 0x8c, 0x9d, 0x0e } }
 
+[LibraryClasses]
+  LoongsonSpiFlashLib|Include/Library/LoongsonSpiFlashLib.h
+
 [PcdsFixedAtBuild]
+  gLoongson2K1000TokenSpaceGuid.PcdKeepSerialConsole|FALSE|BOOLEAN|0x00001009
   ## PMC (power management controller) base address.
   gLoongson2K1000TokenSpaceGuid.PcdLoongsonPmcBaseAddress|0x1fe27000|UINT32|0x00001001
 
@@ -44,3 +48,6 @@
 
   ## Size of the UEFI variable store region (variable + FTW working + spare).
   gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiNorVarStoreSize|0x00090000|UINT32|0x00001006
+
+  gLoongson2K1000TokenSpaceGuid.PcdDxeStoreOffset|0x100000|UINT32|0x00001007
+  gLoongson2K1000TokenSpaceGuid.PcdDxeStoreSize|0x260000|UINT32|0x00001008

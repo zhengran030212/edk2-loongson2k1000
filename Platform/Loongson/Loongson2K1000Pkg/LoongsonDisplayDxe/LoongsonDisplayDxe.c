@@ -20,6 +20,7 @@
 #include <Library/CacheMaintenanceLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
+#include <Library/Loongson2K1000.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PcdLib.h>
 #include <Library/PciLib.h>
@@ -27,13 +28,13 @@
 #include <Library/UefiLib.h>
 
 #include <IndustryStandard/Pci22.h>
-#include <Guid/EventGroup.h>
+#include <Library/FrameBufferBltLib.h>
 #include <Protocol/GraphicsOutput.h>
 #include <Protocol/PciEnumerationComplete.h>
+#include <Protocol/PciIo.h>
 
 #include "LoongsonLogo.h"
 
-#define LS_MMIO_UNCACHED(Base)  (0x9000000000000000ULL | (UINT64)(Base))
 
 /* ---------------- hardware constants (PMON port) ---------------- */
 
@@ -96,7 +97,7 @@
 STATIC UINT32           *mFrameBuffer;   /* cached VA */
 STATIC EFI_PHYSICAL_ADDRESS mFbPhys;     /* DC scanout address */
 STATIC UINTN             mDcBase;         /* uncached DC MMIO base */
-STATIC EFI_EVENT         mExitBootEvent;
+STATIC FRAME_BUFFER_CONFIGURE *mBltConfig;
 
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL           mGop;
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE      mGopMode;
@@ -114,64 +115,27 @@ STATIC inline UINT8 I2cReadReg (UINTN Off)
   return MmioRead8 (LS_MMIO_UNCACHED (LS2K_I2C1_BASE) + Off);
 }
 
-STATIC VOID I2cStop (VOID)
+STATIC BOOLEAN I2cWaitClear (UINT8 Mask)
 {
-  for (;;) {
-    I2cWriteReg (I2C_CR, CR_STOP);
-    I2cReadReg (I2C_SR);
-    if ((I2cReadReg (I2C_SR) & SR_BUSY) == 0) {
-      break;
-    }
-  }
-}
-
-STATIC BOOLEAN I2cStart (UINT8 DevAddr, BOOLEAN Read)
-{
-  UINTN  Retry = 5;
-  UINT8  Addr  = (UINT8)((DevAddr & 0x7f) << 1) | (Read ? 1 : 0);
-
-  for ( ; ; ) {
-    I2cWriteReg (I2C_TXR, Addr);
-    I2cWriteReg (I2C_CR, CR_START | CR_WRITE);
-    while (I2cReadReg (I2C_SR) & SR_TIP) {
-    }
-    if ((I2cReadReg (I2C_SR) & SR_NOACK) == 0) {
+  for (UINTN Poll = 0; Poll < 10000; ++Poll) {
+    if ((I2cReadReg (I2C_SR) & Mask) == 0) {
       return TRUE;
     }
-    I2cStop ();
-    if (Retry-- == 0) {
-      return FALSE;
-    }
   }
+  return FALSE;
 }
 
-STATIC BOOLEAN I2cWriteBytes (CONST UINT8 *Buf, UINTN Count)
+STATIC BOOLEAN I2cStop (VOID)
 {
-  UINTN  Idx;
-
-  for (Idx = 0; Idx < Count; Idx++) {
-    I2cWriteReg (I2C_TXR, Buf[Idx]);
-    I2cWriteReg (I2C_CR, CR_WRITE);
-    while (I2cReadReg (I2C_SR) & SR_TIP) {
-    }
-    if (I2cReadReg (I2C_SR) & SR_NOACK) {
-      I2cStop ();
-      return FALSE;
-    }
-  }
-  return TRUE;
+  I2cWriteReg (I2C_CR, CR_STOP);
+  return I2cWaitClear (SR_BUSY | SR_TIP);
 }
 
-STATIC VOID I2cReadBytes (UINT8 *Buf, UINTN Count)
+STATIC BOOLEAN I2cSend (UINT8 Byte, UINT8 Command)
 {
-  UINTN  Idx;
-
-  for (Idx = 0; Idx < Count; Idx++) {
-    I2cWriteReg (I2C_CR, (Idx == Count - 1) ? (CR_READ | CR_ACK) : CR_READ);
-    while (I2cReadReg (I2C_SR) & SR_TIP) {
-    }
-    Buf[Idx] = I2cReadReg (I2C_RXR);
-  }
+  I2cWriteReg (I2C_TXR, Byte);
+  I2cWriteReg (I2C_CR, Command | CR_WRITE);
+  return I2cWaitClear (SR_TIP) && ((I2cReadReg (I2C_SR) & SR_NOACK) == 0);
 }
 
 STATIC VOID LsI2cInit (VOID)
@@ -182,110 +146,41 @@ STATIC VOID LsI2cInit (VOID)
   I2cWriteReg (I2C_CTR, 0x80);
 }
 
-/* SMBus-style write: [reg] [val] */
 STATIC BOOLEAN SiiWrite8 (UINT8 Reg, UINT8 Val)
 {
-  UINT8  Buf[2];
-
-  if (!I2cStart (SII9022A_ADDR, FALSE)) {
-    return FALSE;
-  }
-  Buf[0] = Reg;
-  Buf[1] = Val;
-  if (!I2cWriteBytes (Buf, 2)) {
-    return FALSE;
-  }
-  I2cStop ();
-  return TRUE;
+  BOOLEAN Sent = I2cSend (SII9022A_ADDR << 1, CR_START) &&
+                 I2cSend (Reg, 0) && I2cSend (Val, 0);
+  return I2cStop () && Sent;
 }
 
-/* SMBus-style read-modify-write */
-STATIC BOOLEAN SiiRmw8 (UINT8 Reg, UINT8 AndMask, UINT8 OrValue)
+STATIC BOOLEAN SiiRead8 (UINT8 Reg, UINT8 *Val)
 {
-  UINT8  Buf[1];
-  UINT8  Val;
-
-  if (!I2cStart (SII9022A_ADDR, FALSE)) {
-    return FALSE;
+  BOOLEAN Ready = I2cSend (SII9022A_ADDR << 1, CR_START) &&
+                  I2cSend (Reg, 0) && I2cSend ((SII9022A_ADDR << 1) | 1, CR_START);
+  if (Ready) {
+    I2cWriteReg (I2C_CR, CR_READ | CR_ACK);  // NACK the final byte
+    Ready = I2cWaitClear (SR_TIP);
+    if (Ready) {
+      *Val = I2cReadReg (I2C_RXR);
+    }
   }
-  Buf[0] = Reg;
-  if (!I2cWriteBytes (Buf, 1)) {
-    return FALSE;
-  }
-  if (!I2cStart (SII9022A_ADDR, TRUE)) {
-    return FALSE;
-  }
-  I2cReadBytes (Buf, 1);
-  I2cStop ();
-  Val = (UINT8)((Buf[0] & AndMask) | OrValue);
-  return SiiWrite8 (Reg, Val);
+  return I2cStop () && Ready;
 }
 
-/**
-  Init the SII9022A DVO->HDMI transmitter (PMON 9022a.c sequence).
-**/
 STATIC BOOLEAN Sii9022aInit (VOID)
 {
-  UINT8  Id0;
-  UINT8  Id1;
-  UINT8  Id2;
-
+  UINT8 Id0, Id1, Id2, Power, Control;
   LsI2cInit ();
-
-  SiiWrite8 (0xc7, 0x00);           /* power up */
-
-  if (!I2cStart (SII9022A_ADDR, FALSE)) {
+  if (!SiiWrite8 (0xc7, 0) || !SiiRead8 (0x1b, &Id0) ||
+      !SiiRead8 (0x1c, &Id1) || !SiiRead8 (0x1d, &Id2)) {
     return FALSE;
   }
-  {
-    UINT8  Buf[1];
-
-    Buf[0] = 0x1b;
-    I2cWriteBytes (Buf, 1);
-    if (!I2cStart (SII9022A_ADDR, TRUE)) {
-      return FALSE;
-    }
-    I2cReadBytes (&Id0, 1);
-    I2cStop ();
-  }
-  if (!I2cStart (SII9022A_ADDR, FALSE)) {
+  if ((Id0 != 0xb0) || (Id1 != 2) || (Id2 != 3)) {
+    DEBUG ((DEBUG_WARN, "%a: SII9022A ID %02x %02x %02x\n", __func__, Id0, Id1, Id2));
     return FALSE;
   }
-  {
-    UINT8  Buf[1];
-
-    Buf[0] = 0x1c;
-    I2cWriteBytes (Buf, 1);
-    if (!I2cStart (SII9022A_ADDR, TRUE)) {
-      return FALSE;
-    }
-    I2cReadBytes (&Id1, 1);
-    I2cStop ();
-  }
-  if (!I2cStart (SII9022A_ADDR, FALSE)) {
-    return FALSE;
-  }
-  {
-    UINT8  Buf[1];
-
-    Buf[0] = 0x1d;
-    I2cWriteBytes (Buf, 1);
-    if (!I2cStart (SII9022A_ADDR, TRUE)) {
-      return FALSE;
-    }
-    I2cReadBytes (&Id2, 1);
-    I2cStop ();
-  }
-
-  if ((Id0 != 0xb0) || (Id1 != 0x02) || (Id2 != 0x03)) {
-    DEBUG ((DEBUG_WARN, "%a: SII9022A id mismatch %02x %02x %02x\n", __func__, Id0, Id1, Id2));
-    return FALSE;
-  }
-
-  SiiRmw8 (0x1e, (UINT8)~0x03, 0x00);
-  SiiRmw8 (0x1a, (UINT8)~(1 << 4), 0x00);
-
-  return TRUE;
+  return SiiRead8 (0x1e, &Power) && SiiWrite8 (0x1e, Power & ~3) &&
+         SiiRead8 (0x1a, &Control) && SiiWrite8 (0x1a, Control & ~BIT4);
 }
 
 /* ---------------- pixel PLL + DC programming (PMON dc.c port) ---------------- */
@@ -298,7 +193,7 @@ STATIC VOID Write64 (UINTN Base, UINT64 Val)
 /**
   Program one pixel PLL. Register layout per PMON config_pll().
 **/
-STATIC VOID ConfigPixPll (UINTN Base, UINTN Loopc, UINTN Frefc, UINTN Pstdiv)
+STATIC BOOLEAN ConfigPixPll (UINTN Base, UINTN Loopc, UINTN Frefc, UINTN Pstdiv)
 {
   UINT64  Out;
 
@@ -312,10 +207,13 @@ STATIC VOID ConfigPixPll (UINTN Base, UINTN Loopc, UINTN Frefc, UINTN Pstdiv)
   Out |= (1ULL << 2);
   Write64 (Base + 0, Out);
 
-  while ((MmioRead64 (Base) & 0x10000) == 0) {
+  for (UINTN Poll = 0; Poll < 100000; ++Poll) {
+    if ((MmioRead64 (Base) & BIT16) != 0) {
+      Write64 (Base, Out | 1);
+      return TRUE;
+    }
   }
-
-  Write64 (Base + 0, Out | 1);
+  return FALSE;
 }
 
 /**
@@ -490,89 +388,53 @@ GopBlt (
   IN  UINTN                              Delta OPTIONAL
   )
 {
-  UINT32  *Src;
-  UINT32  *Dst;
-  UINTN   Y;
-
-  if ((BltOperation < EfiBltVideoFill) || (BltOperation > EfiBltVideoToVideo)) {
+  EFI_STATUS Status;
+  if ((Width == 0) || (Height == 0) || (Width > MODE_HR) || (Height > MODE_VR) ||
+      ((BltOperation != EfiBltVideoToVideo) && (BltBuffer == NULL))) {
     return EFI_INVALID_PARAMETER;
   }
-
-  if ((BltOperation != EfiBltVideoToVideo) && ((Width == 0) || (Height == 0))) {
+  if (((BltOperation == EfiBltVideoToVideo) || (BltOperation == EfiBltVideoToBltBuffer)) &&
+      ((SourceX > MODE_HR - Width) || (SourceY > MODE_VR - Height))) {
     return EFI_INVALID_PARAMETER;
   }
-
-  //
-  // The framebuffer format is PixelBlueGreenRedReserved8BitPerColor, the
-  // same layout as EFI_GRAPHICS_OUTPUT_BLT_PIXEL (and the same X888RGB
-  // order PMON's FILL_32BIT_X888RGB stores) - copy pixels verbatim, no
-  // channel swapping.
-  //
-  switch (BltOperation) {
-    case EfiBltVideoFill:
-      if (Delta != 0) {
-        return EFI_INVALID_PARAMETER;
-      }
-      for (Y = 0; Y < Height; Y++) {
-        UINT32  *Line = mFrameBuffer + (DestinationY + Y) * (MODE_STRIDE / 4) + DestinationX;
-        UINTN   X;
-        for (X = 0; X < Width; X++) {
-          Line[X] = *(UINT32 *)BltBuffer;
-        }
-      }
-      FlushRect (DestinationX, DestinationY, Width, Height);
-      break;
-
-    case EfiBltVideoToBltBuffer:
-      if (Delta == 0) {
-        Delta = Width * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL);
-      }
-      for (Y = 0; Y < Height; Y++) {
-        Src = mFrameBuffer + (SourceY + Y) * (MODE_STRIDE / 4) + SourceX;
-        Dst = (UINT32 *)((UINT8 *)BltBuffer + (DestinationY + Y) * Delta) + DestinationX;
-        CopyMem (Dst, Src, Width * 4);
-      }
-      break;
-
-    case EfiBltBufferToVideo:
-      if (Delta == 0) {
-        Delta = Width * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL);
-      }
-      for (Y = 0; Y < Height; Y++) {
-        Src = (UINT32 *)((UINT8 *)BltBuffer + (SourceY + Y) * Delta) + SourceX;
-        Dst = mFrameBuffer + (DestinationY + Y) * (MODE_STRIDE / 4) + DestinationX;
-        CopyMem (Dst, Src, Width * 4);
-      }
-      FlushRect (DestinationX, DestinationY, Width, Height);
-      break;
-
-    case EfiBltVideoToVideo:
-      for (Y = 0; Y < Height; Y++) {
-        UINT32  *SrcL = mFrameBuffer + (SourceY + Y) * (MODE_STRIDE / 4) + SourceX;
-        UINT32  *DstL = mFrameBuffer + (DestinationY + Y) * (MODE_STRIDE / 4) + DestinationX;
-        CopyMem (DstL, SrcL, Width * 4);
-      }
-      WriteBackInvalidateDataCacheRange (mFrameBuffer, MODE_STRIDE * MODE_VR);
-      break;
-
-    default:
-      return EFI_INVALID_PARAMETER;
+  if ((BltOperation != EfiBltVideoToBltBuffer) &&
+      ((DestinationX > MODE_HR - Width) || (DestinationY > MODE_VR - Height))) {
+    return EFI_INVALID_PARAMETER;
   }
-
-  return EFI_SUCCESS;
+  Status = FrameBufferBlt (mBltConfig, BltBuffer, BltOperation, SourceX, SourceY,
+                           DestinationX, DestinationY, Width, Height, Delta);
+  if (!EFI_ERROR (Status) && (BltOperation != EfiBltVideoToBltBuffer)) {
+    FlushRect (DestinationX, DestinationY, Width, Height);
+  }
+  return Status;
 }
 
-STATIC VOID EFIAPI
-OnExitBootServices (IN EFI_EVENT Event, IN VOID *Context)
+/* Install GOP on the enumerated DC handle so GraphicsConsoleDxe and BDS
+   can resolve the same PCI device path. */
+STATIC EFI_HANDLE FindDisplayController (VOID)
 {
-  //
-  // Stop scanout before the framebuffer memory ownership changes.
-  //
-  MmioWrite32 (mDcBase + DC_DVO0_OFF + OF_BUF_CONFIG, 0);
-  MmioWrite32 (mDcBase + DC_DVO1_OFF + OF_BUF_CONFIG, 0);
-}
+  EFI_HANDLE *Handles;
+  EFI_HANDLE Found = NULL;
+  EFI_PCI_IO_PROTOCOL *PciIo;
+  UINTN Count, Index, Segment, Bus, Device, Function;
+  EFI_STATUS Status;
 
-/* ---------------- driver entry ---------------- */
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiPciIoProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status)) {
+    return NULL;
+  }
+  for (Index = 0; Index < Count; ++Index) {
+    Status = gBS->HandleProtocol (Handles[Index], &gEfiPciIoProtocolGuid, (VOID **)&PciIo);
+    if (!EFI_ERROR (Status) &&
+        !EFI_ERROR (PciIo->GetLocation (PciIo, &Segment, &Bus, &Device, &Function)) &&
+        (Segment == 0) && (Bus == 0) && (Device == 6) && (Function == 0)) {
+      Found = Handles[Index];
+      break;
+    }
+  }
+  FreePool (Handles);
+  return Found;
+}
 
 EFI_STATUS
 EFIAPI
@@ -583,8 +445,13 @@ LoongsonDisplayDxeEntryPoint (
 {
   EFI_STATUS  Status;
   UINT32      Bar0;
+  UINTN       ConfigSize = 0;
   UINTN       Loopc, Frefc, Pstdiv;
-  EFI_HANDLE  Handle = NULL;
+  EFI_HANDLE  Handle = FindDisplayController ();
+
+  if (Handle == NULL) {
+    return EFI_NOT_FOUND;
+  }
 
   //
   // DC is PCI device 0:6:0; take its MMIO BAR0 (PMON reads the same BAR).
@@ -602,11 +469,16 @@ LoongsonDisplayDxeEntryPoint (
   /* The log slot carries 24 bits: drop the low 12 zero bits of the BAR. */
   LoongsonBootLogEvent (BOOTLOG_DXE_DISPLAY, Bar0 >> 12);
   if ((Bar0 & 0xfffffff0u) == 0 || (Bar0 & 0xfffffff0u) == 0xfffffff0u) {
-    DEBUG ((DEBUG_WARN, "%a: DC BAR0 unprogrammed (%08x), assuming 0x1f010000\n", __func__, Bar0));
-    LoongsonBootLogEvent (BOOTLOG_DXE_DC_FALLBACK, 0);
-    mDcBase = LS_MMIO_UNCACHED (0x1f010000);
+    DEBUG ((DEBUG_WARN, "%a: DC BAR0 is not assigned (%08x)\n", __func__, Bar0));
+    return EFI_NOT_READY;
+  }
+  mDcBase = LS_MMIO_UNCACHED (Bar0 & 0xfffffff0u);
+
+  if (!Sii9022aInit ()) {
+    DEBUG ((DEBUG_WARN, "%a: SII9022A unavailable, DC scanout only\n", __func__));
+    LoongsonBootLogEvent (BOOTLOG_DXE_SII_MISSING, 0);
   } else {
-    mDcBase = LS_MMIO_UNCACHED (Bar0 & 0xfffffff0u);
+    LoongsonBootLogEvent (BOOTLOG_DXE_SII_FOUND, 0);
   }
 
   if (!CalPixPll (MODE_PCLK_KHZ, &Loopc, &Frefc, &Pstdiv)) {
@@ -614,8 +486,11 @@ LoongsonDisplayDxeEntryPoint (
     return EFI_UNSUPPORTED;
   }
 
-  ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK0_CTRL0), Loopc, Frefc, Pstdiv);
-  ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK1_CTRL0), Loopc, Frefc, Pstdiv);
+  if (!ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK0_CTRL0), Loopc, Frefc, Pstdiv) ||
+      !ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK1_CTRL0), Loopc, Frefc, Pstdiv)) {
+    DEBUG ((DEBUG_ERROR, "%a: pixel PLL lock timeout\n", __func__));
+    return EFI_TIMEOUT;
+  }
 
   //
   // 1024x768x4 = 3 MiB scanout buffer.  Keep it in the low DRAM window
@@ -626,7 +501,7 @@ LoongsonDisplayDxeEntryPoint (
   mFbPhys = 0x0EFFFFFF;
   Status  = gBS->AllocatePages (
                    AllocateMaxAddress,
-                   EfiBootServicesData,
+                   EfiReservedMemoryType,  // OS may continue using the GOP framebuffer
                    EFI_SIZE_TO_PAGES ((UINTN)MODE_STRIDE * MODE_VR),
                    &mFbPhys
                    );
@@ -636,15 +511,6 @@ LoongsonDisplayDxeEntryPoint (
 
   mFrameBuffer = (UINT32 *)(UINTN)mFbPhys;
   ZeroMem (mFrameBuffer, (UINTN)MODE_STRIDE * MODE_VR);
-
-  if (!Sii9022aInit ()) {
-    DEBUG ((DEBUG_WARN, "%a: SII9022A not found on I2C1; continuing with DC only\n", __func__));
-    LoongsonBootLogEvent (BOOTLOG_DXE_SII_MISSING, 0);
-  } else {
-    /* The transmitter's ID registers are what proved the I2C link is alive in
-       the PMON port as well (0xb0/0x02/0x03 on this board). */
-    LoongsonBootLogEvent (BOOTLOG_DXE_SII_FOUND, 0);
-  }
 
   mGopInfo.Version                    = 0;
   mGopInfo.HorizontalResolution       = MODE_HR;
@@ -668,38 +534,30 @@ LoongsonDisplayDxeEntryPoint (
   mGop.Blt       = GopBlt;
   mGop.Mode      = &mGopMode;
 
-  GopSetMode (&mGop, 0);
-
-  Status = gBS->InstallMultipleProtocolInterfaces (
-                  &Handle,
-                  &gEfiGraphicsOutputProtocolGuid,
-                  &mGop,
-                  NULL
-                  );
+  Status = FrameBufferBltConfigure (mFrameBuffer, &mGopInfo, NULL, &ConfigSize);
+  if (Status == RETURN_BUFFER_TOO_SMALL) {
+    mBltConfig = AllocatePool (ConfigSize);
+    Status = (mBltConfig == NULL) ? EFI_OUT_OF_RESOURCES :
+             FrameBufferBltConfigure (mFrameBuffer, &mGopInfo, mBltConfig, &ConfigSize);
+  }
+  if (!EFI_ERROR (Status)) {
+    GopSetMode (&mGop, 0);
+    Status = gBS->InstallMultipleProtocolInterfaces (
+                    &Handle, &gEfiGraphicsOutputProtocolGuid, &mGop, NULL);
+    if (EFI_ERROR (Status)) {
+      MmioWrite32 (mDcBase + DC_DVO0_OFF + OF_BUF_CONFIG, 0);
+      MmioWrite32 (mDcBase + DC_DVO1_OFF + OF_BUF_CONFIG, 0);
+    }
+  }
   if (EFI_ERROR (Status)) {
     LoongsonBootLogEvent (BOOTLOG_DXE_GOP_FAIL, (UINT32)Status);
+    if (mBltConfig != NULL) {
+      FreePool (mBltConfig);
+    }
+    gBS->FreePages (mFbPhys, EFI_SIZE_TO_PAGES ((UINTN)MODE_STRIDE * MODE_VR));
     return Status;
   }
-
-  /* width and height each fit in 12 bits, so pack them into the 24-bit slot. */
-  LoongsonBootLogEvent (
-    BOOTLOG_DXE_GOP_READY,
-    ((UINT32)MODE_HR << 12) | (UINT32)MODE_VR
-    );
-
-  Status = gBS->CreateEventEx (
-                  EVT_NOTIFY_SIGNAL,
-                  TPL_CALLBACK,
-                  OnExitBootServices,
-                  NULL,
-                  &gEfiEventExitBootServicesGuid,
-                  &mExitBootEvent
-                  );
-  if (EFI_ERROR (Status)) {
-    gBS->UninstallMultipleProtocolInterfaces (Handle, &gEfiGraphicsOutputProtocolGuid, &mGop, NULL);
-    return Status;
-  }
-
+  LoongsonBootLogEvent (BOOTLOG_DXE_GOP_READY, ((UINT32)MODE_HR << 12) | (UINT32)MODE_VR);
   DEBUG ((DEBUG_INFO, "%a: DC@%lx fb=%lx GOP ready (1024x768-32)\n", __func__, mDcBase, mFbPhys));
   return EFI_SUCCESS;
 }

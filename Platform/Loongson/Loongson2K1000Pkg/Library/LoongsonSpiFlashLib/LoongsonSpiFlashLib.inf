@@ -1,0 +1,18 @@
+[Defines]
+  INF_VERSION = 1.29
+  BASE_NAME = LoongsonSpiFlashLib
+  FILE_GUID = edc52cff-af54-41a3-aad9-902272f6235e
+  MODULE_TYPE = BASE
+  VERSION_STRING = 1.0
+  LIBRARY_CLASS = LoongsonSpiFlashLib
+
+[Sources]
+  LoongsonSpiFlashLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  Platform/Loongson/Loongson2K1000Pkg/Loongson2K1000Pkg.dec
+
+[LibraryClasses]
+  BaseLib
+  IoLib

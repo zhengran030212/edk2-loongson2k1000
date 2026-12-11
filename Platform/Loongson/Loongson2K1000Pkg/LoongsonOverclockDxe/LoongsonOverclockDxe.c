@@ -17,18 +17,19 @@
 #include <Library/DebugLib.h>
 #include <Library/HiiLib.h>
 #include <Library/IoLib.h>
+#include <Library/Loongson2K1000.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiHiiServicesLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/UefiLib.h>
+#include <Protocol/DevicePath.h>
 #include <Protocol/HiiConfigAccess.h>
 #include <Protocol/HiiConfigRouting.h>
 
 #include "OverclockStorage.h"
 
-#define LS_MMIO_UNCACHED(Base)  (0x9000000000000000ULL | (UINT64)(Base))
 #define CPU_PLL_BASE            0x1fe00480
 
 #define PLL_L1_ENA              (1ULL << 2)
@@ -38,6 +39,14 @@
 
 extern UINT8  OverclockFormsBin[];
 extern UINT8  LoongsonOverclockDxeStrings[];
+
+STATIC struct {
+  VENDOR_DEVICE_PATH        Vendor;
+  EFI_DEVICE_PATH_PROTOCOL  End;
+} mSetupPath = {
+  { { HARDWARE_DEVICE_PATH, HW_VENDOR_DP, { sizeof (VENDOR_DEVICE_PATH), 0 } }, EFI_CALLER_ID_GUID },
+  { END_DEVICE_PATH_TYPE, END_ENTIRE_DEVICE_PATH_SUBTYPE, { sizeof (EFI_DEVICE_PATH_PROTOCOL), 0 } }
+};
 
 STATIC LOONGSON_OC_CONFIG               mOcConfig;
 STATIC EFI_HII_CONFIG_ACCESS_PROTOCOL   mConfigAccess;
@@ -63,6 +72,7 @@ ApplyCpuPll (
   UINTN   Base  = LS_MMIO_UNCACHED (CPU_PLL_BASE);
   UINTN   Loopc = ((UINTN)FreqMhz * 8) / 100;          /* Freq / 12.5 */
   UINT64  Cfg;
+  UINTN   Poll;
 
   if (FreqMhz < 200) {
     return;
@@ -75,7 +85,14 @@ ApplyCpuPll (
   MmioWrite64 (Base + 8, 2);                         /* L2_DIV */
   MmioWrite64 (Base, Cfg | PLL_L1_ENA);
 
-  while ((MmioRead64 (Base) & PLL_L1_LOCKED) == 0) {
+  for (Poll = 0; Poll < 1000000; ++Poll) {
+    if ((MmioRead64 (Base) & PLL_L1_LOCKED) != 0) {
+      break;
+    }
+  }
+  if (Poll == 1000000) {
+    DEBUG ((DEBUG_ERROR, "%a: PLL lock timeout, keeping reference clock\n", __func__));
+    return;
   }
 
   MmioWrite64 (Base, MmioRead64 (Base) | PLL_CHANG_COMMIT);
@@ -87,7 +104,7 @@ ApplyCpuPll (
   Load the persisted selection (defaults when absent or corrupt).
 **/
 STATIC
-VOID
+BOOLEAN
 OcConfigLoad (
   VOID
   )
@@ -97,9 +114,11 @@ OcConfigLoad (
 
   Size   = sizeof (mOcConfig);
   Status = gRT->GetVariable ((CHAR16 *)LOONGSON_OC_VAR_NAME, (EFI_GUID *)&mOcVarGuid, NULL, &Size, &mOcConfig);
-  if (EFI_ERROR (Status) || (mOcConfig.CpuFreq > OC_CPU_1200)) {
+  if (EFI_ERROR (Status) || (Size != sizeof (mOcConfig)) || (mOcConfig.CpuFreq > OC_CPU_1200)) {
     mOcConfig.CpuFreq = OC_CPU_DEFAULT;
+    return FALSE;
   }
+  return TRUE;
 }
 
 /**
@@ -288,7 +307,9 @@ OnReadyToBoot (
   //
   // Apply the programmed clock at every boot before the OS starts.
   //
-  ApplyCpuPll (OcFreqMhz ());
+  if (OcConfigLoad ()) {
+    ApplyCpuPll (OcFreqMhz ());
+  }
 }
 
 EFI_STATUS
@@ -310,7 +331,7 @@ LoongsonOverclockDxeEntryPoint (
   Status = gBS->InstallMultipleProtocolInterfaces (
                   &mDriverHandle,
                   &gEfiDevicePathProtocolGuid,
-                  NULL,
+                  &mSetupPath,
                   &gEfiHiiConfigAccessProtocolGuid,
                   &mConfigAccess,
                   NULL
@@ -330,7 +351,7 @@ LoongsonOverclockDxeEntryPoint (
     gBS->UninstallMultipleProtocolInterfaces (
            mDriverHandle,
            &gEfiDevicePathProtocolGuid,
-           NULL,
+           &mSetupPath,
            &gEfiHiiConfigAccessProtocolGuid,
            &mConfigAccess,
            NULL

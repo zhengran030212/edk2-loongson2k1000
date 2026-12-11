@@ -1,12 +1,8 @@
 /** @file
   PCI Library for Loongson 2K1000LA.
 
-  The 2K1000LA PCIe controllers use a Loongson-style "compressed ECAM":
-    cfg = 0xFE00000000 + (bus << 21) + (device << 11) + (function << 8) + reg
-
-  (2MB per bus, 1KB per function; confirmed against both the device tree
-  window size 0x20000000 for 256 buses and PMON's root port access at
-  0xfe0800000c.)
+  Use the LS2K1000LA 64-bit configuration apertures in manual section 6.2.
+  Type 1 selects subordinate buses, with extended registers in bits 27:24.
 
   Segment 0 only. The CF8 family is not available on this platform and is
   redirected to the memory mapped form.
@@ -41,8 +37,11 @@ LoongsonPciConfigAddress (
   Function = (Address >> 12) & 0x7;
   Register = Address & 0xfff;
 
-  return (UINTN)(0x9000000000000000ULL | (UINT64)FixedPcdGet64 (PcdLoongsonPciConfigBaseAddress)) +
-         (Bus << 21) + (Device << 11) + (Function << 8) + Register;
+  // The two 256 MiB apertures select type 0 (root) or type 1.
+  // CFG[11:8] is above the bus field, separate from the function number.
+  return (UINTN)FixedPcdGet64 (PcdLoongsonPciConfigBaseAddress) |
+         ((Bus != 0) ? BIT28 : 0) | ((Register & 0xf00) << 16) |
+         (Bus << 16) | (Device << 11) | (Function << 8) | (Register & 0xff);
 }
 
 /**

@@ -19,6 +19,7 @@
   LoongsonLogo.h
 
 [Packages]
+  MdeModulePkg/MdeModulePkg.dec
   MdePkg/MdePkg.dec
   Platform/Loongson/Loongson2K1000Pkg/Loongson2K1000Pkg.dec
 
@@ -27,6 +28,7 @@
   BaseMemoryLib
   CacheMaintenanceLib
   DebugLib
+  FrameBufferBltLib
   LoongsonBootLogLib
   IoLib
   MemoryAllocationLib
@@ -35,12 +37,9 @@
   UefiBootServicesTableLib
   UefiDriverEntryPoint
   UefiLib
-  UefiLib
-
-[Guids]
-  gEfiEventExitBootServicesGuid                  ## CONSUMES ## Event
 
 [Protocols]
+  gEfiPciIoProtocolGuid                       ## CONSUMES
   gEfiGraphicsOutputProtocolGuid                 ## PRODUCES
   gEfiPciEnumerationCompleteProtocolGuid         ## CONSUMES
 

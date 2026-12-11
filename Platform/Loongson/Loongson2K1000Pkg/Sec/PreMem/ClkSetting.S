@@ -3,8 +3,8 @@
 	.text
 ASM_GLOBAL ASM_PFX(ClkSettingAsm)
 ASM_PFX(ClkSettingAsm):
-	addi.d	$sp, $sp, -16
-	st.d	$ra, $sp, 0
+	/* SAVE0 belongs to the BSP until SEC enters C. Neither PLL nor DDR calls the other. */
+	csrwr	$ra, 0x30
 /*whd : loongson3_clksetting.S
 	change the PLL settings of each core
 
@@ -228,6 +228,5 @@ ATTENTION:
 
 
 #endif
-	ld.d	$ra, $sp, 0
-	addi.d	$sp, $sp, 16
+	csrrd	$ra, 0x30
 	jr	$ra

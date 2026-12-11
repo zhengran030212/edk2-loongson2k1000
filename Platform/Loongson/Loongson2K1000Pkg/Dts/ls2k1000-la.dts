@@ -38,7 +38,7 @@
 	/* 2GB DDR3: low window + high window, 2MB firmware reserve at 0. */
 	memory@200000 {
 		device_type = "memory";
-		reg = <0x0 0x00200000 0x0 0x0ee00000>,
+		reg = <0x0 0x00200000 0x0 0x0ed70000>,
 		      <0x0 0x90000000 0x0 0x70000000>;
 	};
 
@@ -158,4 +158,12 @@
 		reg = <0x57>;
 		pagesize = <16>;
 	};
+};
+
+
+/* PMON reserves the first MiB of the PCI memory window for fixed devices.
+ * These BAR addresses are decoded by both LS2K1000LA and the ls2k model. */
+&{/bus@10000000/pcie@1a000000} {
+    ranges = <0x01000000 0 0x00008000 0 0x18008000 0 0x00008000>,
+             <0x02000000 0 0x40100000 0 0x40100000 0 0x1ff00000>;
 };

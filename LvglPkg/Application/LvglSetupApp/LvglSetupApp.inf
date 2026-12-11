@@ -38,6 +38,7 @@
   LvglLib
 
 [Protocols]
+  gEfiMpServiceProtocolGuid                      ## CONSUMES
   gEfiGraphicsOutputProtocolGuid                 ## CONSUMES
 
 [Guids]

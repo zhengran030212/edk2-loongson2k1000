@@ -1,0 +1,86 @@
+--- a/arch/loongarch/Kconfig
++++ b/arch/loongarch/Kconfig
+@@ -243,7 +243,7 @@
+ 	def_bool 64BIT
+ 
+ config FIX_EARLYCON_MEM
+-	def_bool y
++	def_bool !LS2K_LEGACY_QEMU
+ 
+ config PGTABLE_2LEVEL
+ 	bool
+@@ -441,6 +441,16 @@
+ 	help
+ 	  Improves scheduler's performance when there are multiple
+ 	  threads in one physical core.
++
++config LS2K_LEGACY_QEMU
++	bool "LoongsonLab 20240126 ls2k emulator compatibility"
++	depends on 64BIT && !SMP
++	help
++	  The vendor ls2k CPU retains mapped addressing on refill entry and
++	  lacks LDDIR/LDPTE. Use a direct-mapped vector and let the existing
++	  Linux invalid-entry handlers perform the software page table walk.
++	  This also selects direct early serial I/O and corrects word shifts
++	  in printk formatting. Leave disabled on silicon and upstream QEMU.
+ 
+ config SMP
+ 	bool "Multi-Processing support"
+--- a/arch/loongarch/kernel/traps.c
++++ b/arch/loongarch/kernel/traps.c
+@@ -1124,7 +1124,8 @@
+ 
+ 	csr_write64(eentry, LOONGARCH_CSR_EENTRY);
+ 	csr_write64(__pa(eentry), LOONGARCH_CSR_MERRENTRY);
+-	csr_write64(__pa(tlbrentry), LOONGARCH_CSR_TLBRENTRY);
++	csr_write64(IS_ENABLED(CONFIG_LS2K_LEGACY_QEMU) ? tlbrentry : __pa(tlbrentry),
++		    LOONGARCH_CSR_TLBRENTRY);
+ }
+ 
+ void per_cpu_trap_init(int cpu)
+--- a/arch/loongarch/mm/tlbex.S
++++ b/arch/loongarch/mm/tlbex.S
+@@ -520,6 +520,17 @@
+ SYM_CODE_START(handle_tlb_refill)
+ 	UNWIND_HINT_UNDEFINED
+ 	csrwr		t0, LOONGARCH_CSR_TLBRSAVE
++#ifdef CONFIG_LS2K_LEGACY_QEMU
++	/* Retry as an invalid-entry fault. The regular Linux exception handlers
++	 * already walk normal and huge mappings without LDDIR or LDPTE. */
++	csrrd		t0, LOONGARCH_CSR_TLBRBADV
++	srli.d		t0, t0, (PAGE_SHIFT + 1)
++	slli.d		t0, t0, (PAGE_SHIFT + 1)
++	ori		t0, t0, PAGE_SHIFT
++	csrwr		t0, LOONGARCH_CSR_TLBREHI
++	csrwr		zero, LOONGARCH_CSR_TLBRELO0
++	csrwr		zero, LOONGARCH_CSR_TLBRELO1
++#else
+ 	csrrd		t0, LOONGARCH_CSR_PGD
+ 	lddir		t0, t0, 3
+ #if CONFIG_PGTABLE_LEVELS > 3
+@@ -530,6 +541,7 @@
+ #endif
+ 	ldpte		t0, 0
+ 	ldpte		t0, 1
++#endif
+ 	tlbfill
+ 	csrrd		t0, LOONGARCH_CSR_TLBRSAVE
+ 	ertn
+--- a/lib/vsprintf.c
++++ b/lib/vsprintf.c
+@@ -16,6 +16,15 @@
+  * So Feb  1 16:51:32 CET 2004 Juergen Quade <quade@hsnr.de>
+  * - scnprintf and vscnprintf
+  */
++
++#ifdef CONFIG_LS2K_LEGACY_QEMU
++/* The 20240126 ls2k model shifts all 64 bits for SRAI.W. Sign-extend
++ * the low word first so packed printf field widths have their ISA value. */
++asm(".macro srai.w rd, rj, imm\n\t"
++    "addi.w \\rd, \\rj, 0\n\t"
++    "srai.d \\rd, \\rd, \\imm\n\t"
++    ".endm");
++#endif
+ 
+ #include <linux/stdarg.h>
+ #include <linux/build_bug.h>
