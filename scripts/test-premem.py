@@ -25,7 +25,7 @@ def symbol(disassembly, name):
 
 
 @contextmanager
-def board_session(qemu, image, log):
+def board_session(qemu, image, log, disk=None):
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         (work / "spi").write_bytes(image.ljust(16 << 20, b"\xff"))
@@ -49,6 +49,12 @@ def board_session(qemu, image, log):
             "-gdb",
             "unix:debug,server,nowait",
         ]
+        if disk is not None:
+            (work / "probe.img").symlink_to(disk.resolve(strict=True))
+            command.extend([
+                "-drive", "if=none,id=probe,format=raw,file=probe.img,snapshot=on",
+                "-device", "usb-storage,drive=probe,bus=usb-bus.2",
+            ])
         process = subprocess.Popen(
             command, cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )

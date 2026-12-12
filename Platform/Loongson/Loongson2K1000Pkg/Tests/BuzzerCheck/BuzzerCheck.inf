@@ -1,0 +1,27 @@
+## @file
+#  Optional USB listening test for the Education Pi.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+[Defines]
+  INF_VERSION = 1.29
+  BASE_NAME = BuzzerCheck
+  FILE_GUID = 8f2ce382-cd64-4c27-a2fa-3506963a2027
+  MODULE_TYPE = UEFI_APPLICATION
+  ENTRY_POINT = UefiMain
+
+[Sources]
+  BuzzerCheck.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  Platform/Loongson/Loongson2K1000Pkg/Loongson2K1000Pkg.dec
+
+[LibraryClasses]
+  FdtLib
+  LoongsonBootLogLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+
+[Guids]
+  gFdtTableGuid

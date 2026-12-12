@@ -17,7 +17,23 @@ MAPPED = premem.FLASH_BASE
 DIRECT = 0x1C000000
 GPIO = 0x1FE00500
 UC = 0x8000000000000000
-TICKS = 25000  # 100 MHz in the pinned model, 4000 half periods per second
+RATE = 100_000_000  # CPUCFG frequency in the LoongsonLab model
+PITCHES = (2000, 2400, 2700, 3000, 4000)
+
+
+def half_ticks(hz):
+    return (RATE + hz) // (2 * hz)
+
+
+def note_ticks(halves, remaining):
+    # Independent expectation for 64/80/56 ms at 2/2.7/3 kHz.
+    scale = halves // 1024
+    pos = halves - remaining - 1
+    if pos < 256 * scale:
+        return half_ticks(2000)
+    if pos < 688 * scale:
+        return half_ticks(2700)
+    return half_ticks(3000)
 
 
 def check(condition, message):
@@ -65,16 +81,18 @@ class Suite:
         self.out = args.output
         self.out.mkdir(parents=True, exist_ok=False)
         self.qemu = args.qemu
+        self.disk = args.probe_disk
         self.image = args.firmware.read_bytes()
         print("FD SHA-256", hashlib.sha256(self.image).hexdigest(), flush=True)
         self.asm = subprocess.check_output([args.objdump, "-d", args.symbols], text=True)
         self.fix = 0x2000 - premem.symbol(self.asm, "_ModuleEntryPoint")
         self.raw = self.at("LoongsonBeepRaw")
         self.reset = self.at("LoongsonBeepReset")
+        self.probe = self.at("LoongsonBeepProbe")
         self.hold = self.insn(r"beqz\s+\$a2,", "LoongsonBeepRaw")
         self.latch = self.insn(r"st.w\s+\$t0, \$t1, 20", "LoongsonBeepRaw")
         self.ret = self.insn(r"ret\b", "LoongsonBeepRaw")
-        begin, end = self.reset - MAPPED, self.ret - MAPPED + 4
+        begin, end = self.probe - MAPPED, self.ret - MAPPED + 4
         self.code = self.image[begin:end]
         for pos in range(begin, end, 4):
             word = int.from_bytes(self.image[pos : pos + 4], "little")
@@ -97,11 +115,13 @@ class Suite:
         )
         return base + offset
 
-    def session(self, tag):
+    def session(self, tag, disk=None):
         self.log = self.out / f"{tag}-uart.log"
-        return premem.board_session(self.qemu, self.image, self.log)
+        return premem.board_session(self.qemu, self.image, self.log, disk)
 
-    def capture(self, d, tag, count, halves=256, direct=False, timed=True, seed=False):
+    def capture(
+        self, d, tag, count, halves=1024, direct=False, timed=True, seed=False, reference=None
+    ):
         """Count every edge. Guest delay registers are independent of host GDB latency."""
         base = GPIO if direct else UC | GPIO
         if seed:
@@ -110,11 +130,11 @@ class Suite:
             write(d, 12, 0xA5A55AFF)
         first, initial = store(d, base, 20)
         delta = first[32] - self.latch
-        if tag == "bds":
+        if tag == "bds" or reference is not None:
             check(0 < first[32] < DIRECT, "expected relocated code in RAM")
         else:
             check(delta == (DIRECT - MAPPED if direct else 0), "wrong SEC alias")
-        routine = self.reset + delta
+        routine = self.probe + delta
         check(
             bytes.fromhex(d.packet(f"m{routine:x},{len(self.code):x}")) == self.code,
             "running tone routine differs from FD",
@@ -128,7 +148,8 @@ class Suite:
         if seed:
             check((initial, mask) == (0xA5A55A7F, 0x5A5AA570), "neighbor bits changed")
         check(mask & 128 == 0, "GPIO39 direction must be output")
-        ticks = TICKS if timed else 0
+        ticks = half_ticks(reference or 2000) if timed else 0
+        check(first[11] == (reference or 0), f"{tag} unexpected reference frequency")
         check(first[4:7] == (count, halves, ticks), f"{tag} parameters {first[4:7]}")
         with (self.out / f"{tag}.csv").open("w", newline="") as stream:
             out = csv.writer(stream)
@@ -151,7 +172,7 @@ class Suite:
                 )
             for left in range(count, 0, -1):
                 stop(d, self.hold + delta)
-                wait = 1 if count == 1 else (1025 if left == count else 513)
+                wait = 1 if count == 1 else (1281 if left == count else 769)
                 hold = read(d, 7)
                 check(hold == wait, f"{tag} wrong low interval before tone")
                 if not timed:
@@ -159,6 +180,8 @@ class Suite:
                     stop(d, spin + delta + 4)
                     check(read(d, 16) == 8192, "reset loop count changed")
                 for remaining in reversed(range(halves)):
+                    if timed and reference is None:
+                        ticks = note_ticks(halves, remaining)
                     r, value = store(d, base, 20)
                     check((value ^ initial) == (remaining & 1) << 7, "GPIO data mismatch")
                     check(
@@ -187,14 +210,16 @@ class Suite:
             after[1:4] == first[1:4] and after[22:32] == first[22:32],
             "return address, thread pointer, stack or saved registers changed",
         )
-        delay = f"{ticks} ticks/half" if timed else "8192 loop iterations/half"
+        delay = f"{reference} Hz" if reference else "2000/2700/3000 Hz"
+        if not timed:
+            delay = "8192 loop iterations/half"
         print(
             f"PASS {tag} PC {first[32]:#x} {count} x {halves // 2} cycles, {delay}, ends low",
             flush=True,
         )
 
     def normal(self):
-        with self.session("normal") as d:
+        with self.session("normal", self.disk) as d:
             # Confirm bridge enable and external watchdog release before the tone.
             for addr, bits, expected in (
                 (UC | 0xFE00001010, 0xFFFFFFFF, 0x1FE20000),
@@ -211,13 +236,21 @@ class Suite:
                 check(ins >> 22 == 0xA6 and r[ins & 31] & bits == expected, "bridge or watchdog")
                 step(d)
             stop(d, self.reset)
-            self.capture(d, "reset", 1, timed=False)
+            self.capture(d, "reset", 1)
             stop(d, self.at("initserial"))
             check(not self.log.read_bytes(), "UART ran before reset tone")
-            self.capture(d, "bds", 1, 768, direct=True)
+            self.capture(d, "bds", 1, 2048, direct=True)
             uart = self.log.read_bytes()
             check(b"DDR low/high readback OK" in uart, "missing DDR handoff")
             check(b"BdsDxe.efi" in uart, "boot manager was not loaded")
+            if self.disk:
+                for index, hz in enumerate(PITCHES, 1):
+                    self.capture(d, f"probe-{hz}", 1, hz * 2 // 5, direct=True, reference=hz)
+                    check(
+                        self.log.read_bytes().count(f"TONE {index}/5  {hz} Hz".encode()) == 1,
+                        f"missing EFI listening test marker for {hz} Hz",
+                    )
+                    check(read(d, 4) == 1, "EFI listening test did not report success")
 
     def fault(self, tag, routine, counter, notice):
         base = DIRECT if tag == "stack" else MAPPED
@@ -278,7 +311,7 @@ class Suite:
             write(d, 4, 1)
             stop(d, self.insn(r"bstrpick.d\s+\$t2, \$t1, 0x1f, 0x10", "LoongsonBeepRaw"))
             write(d, 13, 1)  # CPUCFG.5 with CC_DIV=0, CC_MUL=1
-            self.capture(d, "zero-divisor", 1, timed=False)
+            self.capture(d, "zero-divisor", 1, 256, timed=False)
 
         with self.session("stalled") as d:
             stop(d, self.reset)
@@ -290,10 +323,10 @@ class Suite:
                 check(store(d, base, offset)[1] & 128 == bit, "bad timer setup")
             # Simulate the last unsuccessful poll while the output is high.
             stop(d, self.insn(r"bgeu\s+\$t6, \$a2,", "LoongsonBeepRaw"))
-            check(read(d, 6) == TICKS, "expected constant-counter delay")
+            check(read(d, 6) == half_ticks(2000), "expected constant-counter delay")
             write(d, 18, 0)
             write(d, 16, 1)
-            for left in reversed(range(255)):
+            for left in reversed(range(1023)):
                 state, value = store(d, base, 20)
                 check(
                     state[6] == 0 and value & 128 == (left & 1) << 7,
@@ -304,6 +337,34 @@ class Suite:
             print(
                 "PASS timer stall at high level switched to counted loop and ended low", flush=True
             )
+
+    def probe_limits(self):
+        for hz in (999, 4001):
+            with self.session(f"invalid-{hz}") as d:
+                stop(d, self.reset)
+                caller = read(d, 1)
+                guards(d, True, UC | GPIO)
+                write(d, 32, self.probe)
+                write(d, 4, hz)
+                stop(d, caller)
+                check(read(d, 4) == 0, "out-of-range probe was accepted")
+        print("PASS out-of-range reference tones rejected before driving GPIO", flush=True)
+        with self.session("stalled-probe") as d:
+            stop(d, self.reset)
+            caller = read(d, 1)
+            write(d, 32, self.probe)
+            write(d, 4, 2700)
+            base = UC | GPIO
+            for offset, bit in ((20, 0), (4, 0), (20, 128)):
+                check(store(d, base, offset)[1] & 128 == bit, "bad reference setup")
+            stop(d, self.insn(r"bgeu\s+\$t6, \$a2,", "LoongsonBeepRaw"))
+            write(d, 18, 0)
+            write(d, 16, 1)
+            check(store(d, base, 20)[1] & 128 == 0, "reference left pin high")
+            guards(d, True, base)
+            stop(d, caller)
+            check(read(d, 4) == 0, "invalid reference reported success")
+        print("PASS stalled reference muted immediately and returned failure", flush=True)
 
     def run(self):
         self.normal()
@@ -318,13 +379,15 @@ class Suite:
         self.skip("max-uintn", (1 << 64) - 1)
         with self.session("neighbors") as d:
             stop(d, self.reset)
-            self.capture(d, "neighbors", 1, timed=False, seed=True)
+            self.capture(d, "neighbors", 1, seed=True)
         self.timer_errors()
+        self.probe_limits()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("firmware", "symbols", "qemu", "output"):
         parser.add_argument("--" + option, type=lambda v: Path(v).resolve(), required=True)
+    parser.add_argument("--probe-disk", type=Path, help="optional BuzzerCheck USB image")
     parser.add_argument("--objdump", default="loongarch64-linux-gnu-objdump")
     Suite(parser.parse_args()).run()

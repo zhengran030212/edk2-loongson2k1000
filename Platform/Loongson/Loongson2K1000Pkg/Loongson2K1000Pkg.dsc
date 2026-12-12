@@ -542,6 +542,9 @@
   MdeModulePkg/Logo/LogoDxe.inf
 
   MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
+!ifdef LS2K_BUZZER_TEST
+  Platform/Loongson/Loongson2K1000Pkg/Tests/BuzzerCheck/BuzzerCheck.inf
+!endif
 !ifdef LS2K_DDR_TEST
   Platform/Loongson/Loongson2K1000Pkg/Tests/DdrCheck/DdrCheck.inf
 !endif

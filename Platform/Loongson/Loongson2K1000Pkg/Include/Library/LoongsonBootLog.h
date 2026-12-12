@@ -114,6 +114,18 @@ LoongsonBeepRaw (
   );
 
 /**
+  Play one single-pitch reference for the board listening test.
+
+  @param[in]  Frequency  Hertz, 1000..4000. Use a multiple of five for 200 ms.
+  @return TRUE if the timed GPIO sequence completed.
+**/
+BOOLEAN
+EFIAPI
+LoongsonBeepProbe (
+  IN UINTN  Frequency
+  );
+
+/**
   One continuous long tone on entry to the boot manager, before console setup.
 **/
 VOID
