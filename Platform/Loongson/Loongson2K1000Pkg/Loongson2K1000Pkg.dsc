@@ -136,7 +136,7 @@
   UefiUsbLib                       | MdePkg/Library/UefiUsbLib/UefiUsbLib.inf
   SerializeVariablesLib            | OvmfPkg/Library/SerializeVariablesLib/SerializeVariablesLib.inf
   CustomizedDisplayLib             | Platform/Loongson/Loongson2K1000Pkg/Library/LoongsonSetupThemeLib/CustomizedDisplayLib.inf
-  LvglLib                          | LvglPkg/Library/LvglLib/LvglLib.inf
+!include Platform/Loongson/Loongson2K1000Pkg/ModernSetupLibraries.dsc.inc
   DebugPrintErrorLevelLib          | MdePkg/Library/BaseDebugPrintErrorLevelLib/BaseDebugPrintErrorLevelLib.inf
   #
   # Progress log in the SPI NOR: works from SEC up, so early bring-up failures
@@ -333,8 +333,10 @@
   gUefiCpuPkgTokenSpaceGuid.PcdCpuCoreCrystalClockFrequency             | 100000000
 
   # Default the BIOS UI to Simplified Chinese (user-switchable in the FrontPage).
+  gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultLang                | "zho"
+  gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultLangCodes           | "engfrazhorus"
   gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultPlatformLang        | "zh-Hans"
-  gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultPlatformLangCodes   | "en-US;fr-FR;zh-Hans"
+  gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultPlatformLangCodes   | "en-US;fr-FR;zh-Hans;ru-RU"
 
   gEfiMdeModulePkgTokenSpaceGuid.PcdBootManagerMenuFile                | { 0xdc, 0x5b, 0xc2, 0xee, 0xf2, 0x67, 0x95, 0x4d, 0xb1, 0xd5, 0xf8, 0x1b, 0x20, 0x39, 0xd1, 0x1d }
 
@@ -375,7 +377,6 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdPciDisableBusEnumeration           | FALSE
   gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution          | 1024
   gEfiMdeModulePkgTokenSpaceGuid.PcdVideoVerticalResolution            | 768
-  gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut                      | 3
 
   gEfiMdeModulePkgTokenSpaceGuid.PcdSetupVideoHorizontalResolution     | 1024
   gEfiMdeModulePkgTokenSpaceGuid.PcdSetupVideoVerticalResolution       | 768
@@ -400,6 +401,9 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdBrowserSubtitleTextColor            | 0x0E
 
   gEfiMdePkgTokenSpaceGuid.PcdPciIoTranslation                         | 0x18000000
+
+[PcdsDynamicHii]
+  gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut|L"Timeout"|gEfiGlobalVariableGuid|0x0|3
 
 [PcdsPatchableInModule.common]
   gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterBase|0x0
@@ -507,6 +511,7 @@
   MdeModulePkg/Bus/Pci/EhciDxe/EhciDxe.inf
   MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
   MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
+  MdeModulePkg/Bus/Usb/UsbMouseAbsolutePointerDxe/UsbMouseAbsolutePointerDxe.inf
   MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
 
   #
@@ -515,7 +520,12 @@
   MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
   MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
   MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
-  FatPkg/EnhancedFatDxe/Fat.inf
+  FatPkg/EnhancedFatDxe/Fat.inf {
+    <PcdsFixedAtBuild>
+      # Try PlatformLang first, then the collation driver included in this FV.
+      gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultPlatformLang|"en-US"
+      gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultLang|"eng"
+  }
   MdeModulePkg/Universal/Disk/UdfDxe/UdfDxe.inf
 
   #
@@ -527,18 +537,20 @@
       PcdLib                           | MdePkg/Library/BasePcdLibNull/BasePcdLibNull.inf
   }
   MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
+!if $(BOARD_MIN) == FALSE
+!include Platform/Loongson/Loongson2K1000Pkg/ModernSetupEngine.dsc.inc
+  ModernSetupPkg/SetupBrowserReview/SetupBrowserDxe.inf
+!else
   MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
   MdeModulePkg/Universal/SetupBrowserDxe/SetupBrowserDxe.inf
+!endif
   MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
   MdeModulePkg/Logo/LogoDxe.inf
 
   MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
 
-  #
-  # Graphical (LVGL) setup center replaces the text UiApp setup front page.
-  #
 !if $(BOARD_MIN) == FALSE
-  LvglPkg/Application/LvglSetupApp/LvglSetupApp.inf
+!include Platform/Loongson/Loongson2K1000Pkg/ModernSetupComponents.dsc.inc
 !endif
 
   #

@@ -30,6 +30,7 @@
                                        #language zh-Hans  "使用 <↑>/<↓> 键选择启动项，<回车> 键确认，<ESC> 键退出启动管理菜单。"
                                        #language fr-FR  "<↑> pour <↓> changer l'option, <ENTRER> choisir une option, <ESC> pour sortir"
 #string STR_AND                        #language en-US  " and "
+                                      #language zh-Hans  "和"
                                        #language fr-FR  " et "
 #string STR_BOOT_OPTION_BANNER         #language en-US  "Boot Manager Menu"
                                        #language zh-Hans  "启动管理菜单"
@@ -38,5 +39,6 @@
                                        #language zh-Hans  "按任意键继续……"
                                        #language fr-FR  "Appuie n'importe quelle pour continuer..."
 #string STR_LAST_STRING                #language en-US  ""
+                                      #language zh-Hans  ""
                                        #language fr-FR  ""
 

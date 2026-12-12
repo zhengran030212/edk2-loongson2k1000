@@ -7,14 +7,24 @@ import re
 import select
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from checkpoint import after_ddr
+from checkpoint import DDR_CALL, after_ddr
 
-FIRMWARE_SHA = "2d81018b239818f4ed4a2bccf0d703f7b4722f24dc81c671ed4df28b3d8c1762"
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+from check_board_image import check as check_board_image
+
+# Checkpoint addresses depend on the code executing before DDR returns.
+# Pin the entire reset window. A new DXE payload can then run at a verified
+# handoff after the image validator has checked both firmware volumes.
+RESET_CHECKPOINTS = {
+    "a12c91d3273790fc4d267ad95e72f325ac7ed6b22aae75cc1e207b814e1e0b09": DDR_CALL,
+    "86377429feb9f758bbbe9cbb39095a6eac9b3b7cd3d0fc28433b14cdf986baee": 0x900000001C002128,
+}
 DONOR_SHA = "62b59369ae4ac5f9947c5e6a0accb5d16c89afba97ce4c5a6f698fb4edfc2f5d"
 MEDIA_SHA = {
     "debian": "c0d090c3427fbd731fe1359369216f76d18392e45a7ef9dd34f1bfacbb28ed0d",
@@ -64,13 +74,18 @@ def await_socket(path, process):
 
 
 def boot(args):
-    args.output.mkdir(parents=True, exist_ok=False)
+    firmware = args.firmware.read_bytes()
+    check_board_image(firmware)
+    firmware_sha = hashlib.sha256(firmware).hexdigest()
+    reset_sha = hashlib.sha256(firmware[:0x100000]).hexdigest()
+    if reset_sha not in RESET_CHECKPOINTS:
+        raise ValueError(f"no verified DDR checkpoint for reset window {reset_sha}")
     for path, digest in (
-        (args.firmware, FIRMWARE_SHA),
         (args.donor, DONOR_SHA),
         (args.iso, MEDIA_SHA[args.kind]),
     ):
         require_hash(path, digest)
+    args.output.mkdir(parents=True, exist_ok=False)
     alpine = args.kind == "alpine"
     kernel = "/boot/vmlinuz-lts" if alpine else "/linux"
     initrd = "/boot/initramfs-lts" if alpine else "/initrd.gz"
@@ -86,7 +101,8 @@ def boot(args):
         ExitStack() as stack,
     ):
         work = Path(temporary)
-        (work / "spi").write_bytes(args.firmware.read_bytes().ljust(16 << 20, b"\xff"))
+        (work / "spi").write_bytes(firmware.ljust(16 << 20, b"\xff"))
+        (work / "board.fd").write_bytes(firmware)
         common = ["-smp", "2", "-m", "2G", "-net", "none", "-display", "none"]
         env = os.environ.copy()
         donor = launch(
@@ -129,7 +145,7 @@ def boot(args):
                 "-object",
                 "memory-backend-file,id=ram,size=2G,mem-path=cpu.ram,share=on",
                 "-bios",
-                args.firmware,
+                "board.fd",
                 *common,
                 "-S",
                 "-gdb",
@@ -166,7 +182,9 @@ def boot(args):
         monitor = stack.enter_context(socket.socket(socket.AF_UNIX))
         monitor.connect(str(work / "hmp"))
         # QEMU's GDB stub resumes the donor on disconnect. Keep it halted while serving device reads.
-        debugger = after_ddr(work, args.output)
+        debugger = after_ddr(work, args.output, RESET_CHECKPOINTS[reset_sha])
+        with (args.output / "checkpoint.txt").open("a") as log:
+            log.write(f"Reset window SHA-256 {reset_sha}\nFirmware SHA-256 {firmware_sha}\n")
         stack.callback(debugger.leave)
         state = "menu"
         buffer = b""

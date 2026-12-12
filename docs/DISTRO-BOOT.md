@@ -1,5 +1,7 @@
 # LS2K1000LA 教育派的 64 位 EDK II 与发行版启动验证
 
+本文保留最初两份 ISO 的基线。图形设置移植后的 RELEASE 镜像、对应的 DDR 交接指令和实测结果见[新固件记录](MODERN-SETUP.md)。
+
 ## 已验证的 64 位 EDK II
 
 两份系统的引导固件均为项目构建的板级 `UEFI.fd`。从实际测试件解析，复位指令跳到偏移 `0x2000` 的 SEC，其 TE 头机器码为 `0x6264`（LoongArch64）。从第二个固件卷解压出的 DXE Core 同样为 `0x6264`，PE 可选头魔数为 `0x020b`（PE32+）。两套原版系统都打印 `efi: EFI v2.7 by EDK II`。Alpine 从 `/sys/firmware/efi/fw_platform_size` 读到 `64`。板级 SEC 复用 PMON 来源的早期 DDR 初始化汇编，之后进入 EDK II 的 PEI、DXE 和 UEFI 启动管理器。
@@ -39,7 +41,7 @@
 
 ## 复跑
 
-在 Linux 构建机准备 Python 3.11 或更高版本、C 编译器、Meson、Ninja、GLib、pixman、libfdt 和 QEMU 构建依赖。准备上表的两份 ISO、板级固件及 1 月教学包里的 `qemu-system-loongarch64`。Debian daily 会轮换，复现须使用记录的哈希。脚本检查固件与供体模拟器哈希，寄存器交接位置跟这一版固件绑定。每次使用新的输出目录，预留至少 5 GiB 临时空间。
+在 Linux 构建机准备 Python 3.11 或更高版本、C 编译器、Meson、Ninja、GLib、pixman、libfdt 和 QEMU 构建依赖。准备上表的两份 ISO、板级固件及 1 月教学包里的 `qemu-system-loongarch64`。Debian daily 会轮换，复现须使用记录的哈希。脚本验证两个固件卷的结构、首个 1 MiB 复位窗口的哈希、供体及 ISO 哈希。DDR 交接位置与已核对的复位代码绑定，每次结果另存完整固件哈希。每次使用新的输出目录，预留至少 5 GiB 临时空间。
 
 ```sh
 os/distro-test/build-fixture.sh "$PWD/edu-qemu"

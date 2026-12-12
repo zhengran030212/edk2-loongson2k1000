@@ -2,7 +2,7 @@
   Loongson 2K1000LA display (DC + SII9022A HDMI) GOP driver.
 
   Brings up the on-chip display controller (DC0 -> DVO0 -> SII9022A HDMI
-  transmitter on I2C1 @ 0x1fe21800) at 1024x768-32@60, allocates a
+  transmitter on the Education Pi's I2C0 bus) at 1024x768-32@60, allocates a
   framebuffer, publishes EFI_GRAPHICS_OUTPUT_PROTOCOL and paints the
   platform boot logo so the panel/HDMI shows output from firmware on.
 
@@ -17,7 +17,7 @@
 #include <Library/BaseLib.h>
 #include <Library/LoongsonBootLog.h>
 #include <Library/BaseMemoryLib.h>
-#include <Library/CacheMaintenanceLib.h>
+#include <Library/DxeServicesTableLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
 #include <Library/Loongson2K1000.h>
@@ -38,7 +38,8 @@
 
 /* ---------------- hardware constants (PMON port) ---------------- */
 
-#define LS2K_I2C1_BASE          0x1fe21800  /* SII9022A sits on this bus */
+#define LS2K_I2C0_BASE          0x1fe21000
+#define LS2K_I2C1_BASE          0x1fe21800
 #define SII9022A_ADDR           0x39        /* (0x72 / 2) */
 
 #define LS2K_PIXCLK0_CTRL0      0x1fe004b0  /* pixel PLL 0 (DVO0) */
@@ -94,10 +95,12 @@
 
 /* ---------------- state ---------------- */
 
-STATIC UINT32           *mFrameBuffer;   /* cached VA */
+STATIC UINT32           *mFrameBuffer;   /* identity mapping shared with GOP clients */
 STATIC EFI_PHYSICAL_ADDRESS mFbPhys;     /* DC scanout address */
 STATIC UINTN             mDcBase;         /* uncached DC MMIO base */
 STATIC FRAME_BUFFER_CONFIGURE *mBltConfig;
+STATIC BOOLEAN          mDvo0Ready;
+STATIC BOOLEAN          mDvo1Ready;
 
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL           mGop;
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE      mGopMode;
@@ -105,82 +108,90 @@ STATIC EFI_GRAPHICS_OUTPUT_MODE_INFORMATION    mGopInfo;
 
 /* ---------------- opencores I2C (PMON i2c.c port) ---------------- */
 
-STATIC inline VOID I2cWriteReg (UINTN Off, UINT8 Val)
+STATIC inline VOID I2cWriteReg (UINTN Base, UINTN Off, UINT8 Val)
 {
-  MmioWrite8 (LS_MMIO_UNCACHED (LS2K_I2C1_BASE) + Off, Val);
+  MmioWrite8 (Base + Off, Val);
 }
 
-STATIC inline UINT8 I2cReadReg (UINTN Off)
+STATIC inline UINT8 I2cReadReg (UINTN Base, UINTN Off)
 {
-  return MmioRead8 (LS_MMIO_UNCACHED (LS2K_I2C1_BASE) + Off);
+  return MmioRead8 (Base + Off);
 }
 
-STATIC BOOLEAN I2cWaitClear (UINT8 Mask)
+STATIC BOOLEAN I2cWaitClear (UINTN Base, UINT8 Mask)
 {
   for (UINTN Poll = 0; Poll < 10000; ++Poll) {
-    if ((I2cReadReg (I2C_SR) & Mask) == 0) {
+    if ((I2cReadReg (Base, I2C_SR) & Mask) == 0) {
       return TRUE;
     }
   }
   return FALSE;
 }
 
-STATIC BOOLEAN I2cStop (VOID)
+STATIC BOOLEAN I2cStop (UINTN Base)
 {
-  I2cWriteReg (I2C_CR, CR_STOP);
-  return I2cWaitClear (SR_BUSY | SR_TIP);
+  I2cWriteReg (Base, I2C_CR, CR_STOP);
+  return I2cWaitClear (Base, SR_BUSY | SR_TIP);
 }
 
-STATIC BOOLEAN I2cSend (UINT8 Byte, UINT8 Command)
+STATIC BOOLEAN I2cSend (UINTN Base, UINT8 Byte, UINT8 Command)
 {
-  I2cWriteReg (I2C_TXR, Byte);
-  I2cWriteReg (I2C_CR, Command | CR_WRITE);
-  return I2cWaitClear (SR_TIP) && ((I2cReadReg (I2C_SR) & SR_NOACK) == 0);
+  I2cWriteReg (Base, I2C_TXR, Byte);
+  I2cWriteReg (Base, I2C_CR, Command | CR_WRITE);
+  return I2cWaitClear (Base, SR_TIP) && ((I2cReadReg (Base, I2C_SR) & SR_NOACK) == 0);
 }
 
-STATIC VOID LsI2cInit (VOID)
+STATIC VOID LsI2cInit (UINTN Base)
 {
-  I2cWriteReg (I2C_CTR, 0);
-  I2cWriteReg (I2C_PRER_LO, 0x64);
-  I2cWriteReg (I2C_PRER_HI, 0x04);
-  I2cWriteReg (I2C_CTR, 0x80);
+  I2cWriteReg (Base, I2C_CTR, 0);
+  I2cWriteReg (Base, I2C_PRER_LO, 0x64);
+  I2cWriteReg (Base, I2C_PRER_HI, 0x04);
+  I2cWriteReg (Base, I2C_CTR, 0x80);
 }
 
-STATIC BOOLEAN SiiWrite8 (UINT8 Reg, UINT8 Val)
+STATIC BOOLEAN SiiWrite8 (UINTN Base, UINT8 Reg, UINT8 Val)
 {
-  BOOLEAN Sent = I2cSend (SII9022A_ADDR << 1, CR_START) &&
-                 I2cSend (Reg, 0) && I2cSend (Val, 0);
-  return I2cStop () && Sent;
+  BOOLEAN Sent = I2cSend (Base, SII9022A_ADDR << 1, CR_START) &&
+                 I2cSend (Base, Reg, 0) && I2cSend (Base, Val, 0);
+  return I2cStop (Base) && Sent;
 }
 
-STATIC BOOLEAN SiiRead8 (UINT8 Reg, UINT8 *Val)
+STATIC BOOLEAN SiiRead8 (UINTN Base, UINT8 Reg, UINT8 *Val)
 {
-  BOOLEAN Ready = I2cSend (SII9022A_ADDR << 1, CR_START) &&
-                  I2cSend (Reg, 0) && I2cSend ((SII9022A_ADDR << 1) | 1, CR_START);
+  BOOLEAN Ready = I2cSend (Base, SII9022A_ADDR << 1, CR_START) &&
+                  I2cSend (Base, Reg, 0) && I2cSend (Base, (SII9022A_ADDR << 1) | 1, CR_START);
   if (Ready) {
-    I2cWriteReg (I2C_CR, CR_READ | CR_ACK);  // NACK the final byte
-    Ready = I2cWaitClear (SR_TIP);
+    I2cWriteReg (Base, I2C_CR, CR_READ | CR_ACK);  // NACK the final byte
+    Ready = I2cWaitClear (Base, SR_TIP);
     if (Ready) {
-      *Val = I2cReadReg (I2C_RXR);
+      *Val = I2cReadReg (Base, I2C_RXR);
     }
   }
-  return I2cStop () && Ready;
+  return I2cStop (Base) && Ready;
 }
 
-STATIC BOOLEAN Sii9022aInit (VOID)
+STATIC BOOLEAN Sii9022aInit (UINTN PhysicalBase)
 {
+  UINTN Base = LS_MMIO_UNCACHED (PhysicalBase);
   UINT8 Id0, Id1, Id2, Power, Control;
-  LsI2cInit ();
-  if (!SiiWrite8 (0xc7, 0) || !SiiRead8 (0x1b, &Id0) ||
-      !SiiRead8 (0x1c, &Id1) || !SiiRead8 (0x1d, &Id2)) {
+  LsI2cInit (Base);
+  if (!SiiWrite8 (Base, 0xc7, 0) || !SiiRead8 (Base, 0x1b, &Id0) ||
+      !SiiRead8 (Base, 0x1c, &Id1) || !SiiRead8 (Base, 0x1d, &Id2)) {
     return FALSE;
   }
-  if ((Id0 != 0xb0) || (Id1 != 2) || (Id2 != 3)) {
+  // TPI device ID identifies the encoder. The next bytes report revisions.
+  if (Id0 != 0xb0) {
     DEBUG ((DEBUG_WARN, "%a: SII9022A ID %02x %02x %02x\n", __func__, Id0, Id1, Id2));
     return FALSE;
   }
-  return SiiRead8 (0x1e, &Power) && SiiWrite8 (0x1e, Power & ~3) &&
-         SiiRead8 (0x1a, &Control) && SiiWrite8 (0x1a, Control & ~BIT4);
+  if (!SiiRead8 (Base, 0x1e, &Power) || !SiiWrite8 (Base, 0x1e, Power & ~3) ||
+      !SiiRead8 (Base, 0x1a, &Control) || !SiiWrite8 (Base, 0x1a, Control & ~BIT4)) {
+    return FALSE;
+  }
+
+  DEBUG ((DEBUG_INFO, "%a: SII9022 at %lx, ID %02x %02x %02x\n",
+          __func__, PhysicalBase, Id0, Id1, Id2));
+  return TRUE;
 }
 
 /* ---------------- pixel PLL + DC programming (PMON dc.c port) ---------------- */
@@ -254,8 +265,6 @@ STATIC VOID ConfigPipe (UINTN Pipe, EFI_PHYSICAL_ADDRESS FbPhys)
   UINTN  Base = mDcBase + Pipe;
 
   MmioWrite32 (Base + OF_BUF_CONFIG, 0x00000000);
-  /* 32bpp X8R8G8B8 */
-  MmioWrite32 (Base + OF_BUF_CONFIG, 0x00100104);
   MmioWrite32 (Base + OF_BUF_ADDR, (UINT32)FbPhys);
   MmioWrite32 (Base + OF_DBLBUF, (UINT32)FbPhys);
   MmioWrite32 (Base + OF_DITHER_CONFIG, 0x00000000);
@@ -267,8 +276,9 @@ STATIC VOID ConfigPipe (UINTN Pipe, EFI_PHYSICAL_ADDRESS FbPhys)
   MmioWrite32 (Base + OF_VDISPLAY, (MODE_VFL << 16) | MODE_VR);
   MmioWrite32 (Base + OF_VSYNC, 0x40000000u | (MODE_VSE << 16) | MODE_VSS);
 
-  MmioWrite32 (Base + OF_BUF_CONFIG, 0x00100104);
   MmioWrite32 (Base + OF_BUF_STRIDE, MODE_STRIDE);
+  /* Start 32bpp scanout after both buffer addresses, stride and timings are valid. */
+  MmioWrite32 (Base + OF_BUF_CONFIG, 0x00100104);
 }
 
 /* ---------------- logo ---------------- */
@@ -315,25 +325,7 @@ STATIC VOID PaintLogo (VOID)
     }
   }
 
-  WriteBackInvalidateDataCacheRange (mFrameBuffer, MODE_STRIDE * MODE_VR);
-}
-
-/**
-  Flush a written rectangle so the DC DMA sees it. Rows are MODE_STRIDE
-  apart, so the span is (Height-1)*MODE_STRIDE + Width*4, not Width*Height*4.
-**/
-STATIC VOID
-FlushRect (
-  IN UINTN  X,
-  IN UINTN  Y,
-  IN UINTN  Width,
-  IN UINTN  Height
-  )
-{
-  WriteBackInvalidateDataCacheRange (
-    mFrameBuffer + Y * (MODE_STRIDE / 4) + X,
-    (Height - 1) * MODE_STRIDE + Width * 4
-    );
+  MemoryFence ();
 }
 
 /* ---------------- GOP ---------------- */
@@ -366,9 +358,14 @@ GopSetMode (IN EFI_GRAPHICS_OUTPUT_PROTOCOL  *This, IN UINT32  ModeNumber)
     return EFI_UNSUPPORTED;
   }
 
-  ConfigPipe (DC_DVO0_OFF, mFbPhys);
-  ConfigPipe (DC_DVO1_OFF, mFbPhys);
-  PaintLogo ();
+  ZeroMem (mFrameBuffer, mGopMode.FrameBufferSize);
+  MemoryFence ();
+  if (mDvo0Ready) {
+    ConfigPipe (DC_DVO0_OFF, mFbPhys);
+  }
+  if (mDvo1Ready) {
+    ConfigPipe (DC_DVO1_OFF, mFbPhys);
+  }
 
   mGopMode.Mode = 0;
   return EFI_SUCCESS;
@@ -404,7 +401,7 @@ GopBlt (
   Status = FrameBufferBlt (mBltConfig, BltBuffer, BltOperation, SourceX, SourceY,
                            DestinationX, DestinationY, Width, Height, Delta);
   if (!EFI_ERROR (Status) && (BltOperation != EfiBltVideoToBltBuffer)) {
-    FlushRect (DestinationX, DestinationY, Width, Height);
+    MemoryFence ();
   }
   return Status;
 }
@@ -447,6 +444,10 @@ LoongsonDisplayDxeEntryPoint (
   UINT32      Bar0;
   UINTN       ConfigSize = 0;
   UINTN       Loopc, Frefc, Pstdiv;
+  EFI_GCD_MEMORY_SPACE_DESCRIPTOR Descriptor;
+  BOOLEAN     Uncached = FALSE;
+  BOOLEAN     EducationEncoder;
+  UINTN       FrameBytes = (UINTN)MODE_STRIDE * MODE_VR;
   EFI_HANDLE  Handle = FindDisplayController ();
 
   if (Handle == NULL) {
@@ -461,7 +462,7 @@ LoongsonDisplayDxeEntryPoint (
   // 0x60000000 decodes to nobody).  Enable it before touching the BAR.
   //
   PciOr16 (PCI_LIB_ADDRESS (0, 6, 0, PCI_COMMAND_OFFSET),
-           EFI_PCI_COMMAND_MEMORY_SPACE);
+           EFI_PCI_COMMAND_MEMORY_SPACE | EFI_PCI_COMMAND_BUS_MASTER);
 
   LoongsonBootLogEvent (BOOTLOG_DXE_ENTRY, 0);
 
@@ -474,11 +475,13 @@ LoongsonDisplayDxeEntryPoint (
   }
   mDcBase = LS_MMIO_UNCACHED (Bar0 & 0xfffffff0u);
 
-  if (!Sii9022aInit ()) {
-    DEBUG ((DEBUG_WARN, "%a: SII9022A unavailable, DC scanout only\n", __func__));
-    LoongsonBootLogEvent (BOOTLOG_DXE_SII_MISSING, 0);
-  } else {
+  // Education Pi uses DVO0/I2C0. The PAI_UDB reference firmware uses I2C1.
+  EducationEncoder = Sii9022aInit (LS2K_I2C0_BASE);
+  if (EducationEncoder || Sii9022aInit (LS2K_I2C1_BASE)) {
     LoongsonBootLogEvent (BOOTLOG_DXE_SII_FOUND, 0);
+  } else {
+    DEBUG ((DEBUG_WARN, "%a: SII9022A unavailable on I2C0/I2C1, DC scanout only\n", __func__));
+    LoongsonBootLogEvent (BOOTLOG_DXE_SII_MISSING, 0);
   }
 
   if (!CalPixPll (MODE_PCLK_KHZ, &Loopc, &Frefc, &Pstdiv)) {
@@ -486,11 +489,18 @@ LoongsonDisplayDxeEntryPoint (
     return EFI_UNSUPPORTED;
   }
 
-  if (!ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK0_CTRL0), Loopc, Frefc, Pstdiv) ||
-      !ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK1_CTRL0), Loopc, Frefc, Pstdiv)) {
-    DEBUG ((DEBUG_ERROR, "%a: pixel PLL lock timeout\n", __func__));
+  // Stop scanout before reprogramming PLLs. DVO1 is unconnected on the
+  // Education Pi. On other wiring, drive each usable output independently.
+  MmioWrite32 (mDcBase + DC_DVO0_OFF + OF_BUF_CONFIG, 0);
+  MmioWrite32 (mDcBase + DC_DVO1_OFF + OF_BUF_CONFIG, 0);
+  mDvo0Ready = ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK0_CTRL0), Loopc, Frefc, Pstdiv);
+  mDvo1Ready = !EducationEncoder &&
+               ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK1_CTRL0), Loopc, Frefc, Pstdiv);
+  if (!mDvo0Ready && !mDvo1Ready) {
+    DEBUG ((DEBUG_ERROR, "%a: no active pixel PLL\n", __func__));
     return EFI_TIMEOUT;
   }
+  DEBUG ((DEBUG_INFO, "%a: pixel outputs DVO0=%u DVO1=%u\n", __func__, mDvo0Ready, mDvo1Ready));
 
   //
   // 1024x768x4 = 3 MiB scanout buffer.  Keep it in the low DRAM window
@@ -509,6 +519,26 @@ LoongsonDisplayDxeEntryPoint (
     return Status;
   }
 
+  // GENCFG2[3] selects coherent DMA for the display controller (manual 5.3).
+  // If that setting cannot be read back, map the reserved scanout pages
+  // uncached, including the identity mapping exposed to GOP consumers.
+  UINTN GeneralConfig2 = LS_MMIO_UNCACHED (0x1fe00430);
+  MmioOr32 (GeneralConfig2, BIT3);
+  if ((MmioRead32 (GeneralConfig2) & BIT3) == 0) {
+    Status = gDS->GetMemorySpaceDescriptor (mFbPhys, &Descriptor);
+    if (!EFI_ERROR (Status)) {
+      UINT64 OtherAttributes = Descriptor.Attributes &
+        ~(EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB | EFI_MEMORY_UCE);
+      Status = gDS->SetMemorySpaceAttributes (mFbPhys, FrameBytes, OtherAttributes | EFI_MEMORY_UC);
+    }
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "%a: cannot map scanout pages uncached: %r\n", __func__, Status));
+      gBS->FreePages (mFbPhys, EFI_SIZE_TO_PAGES (FrameBytes));
+      return Status;
+    }
+    Uncached = TRUE;
+  }
+  DEBUG ((DEBUG_INFO, "%a: scanout %a\n", __func__, Uncached ? "uncached" : "coherent"));
   mFrameBuffer = (UINT32 *)(UINTN)mFbPhys;
   ZeroMem (mFrameBuffer, (UINTN)MODE_STRIDE * MODE_VR);
 
@@ -542,6 +572,7 @@ LoongsonDisplayDxeEntryPoint (
   }
   if (!EFI_ERROR (Status)) {
     GopSetMode (&mGop, 0);
+    PaintLogo ();
     Status = gBS->InstallMultipleProtocolInterfaces (
                     &Handle, &gEfiGraphicsOutputProtocolGuid, &mGop, NULL);
     if (EFI_ERROR (Status)) {
@@ -554,7 +585,9 @@ LoongsonDisplayDxeEntryPoint (
     if (mBltConfig != NULL) {
       FreePool (mBltConfig);
     }
-    gBS->FreePages (mFbPhys, EFI_SIZE_TO_PAGES ((UINTN)MODE_STRIDE * MODE_VR));
+    if (!Uncached || !EFI_ERROR (gDS->SetMemorySpaceAttributes (mFbPhys, FrameBytes, Descriptor.Attributes))) {
+      gBS->FreePages (mFbPhys, EFI_SIZE_TO_PAGES (FrameBytes));
+    }
     return Status;
   }
   LoongsonBootLogEvent (BOOTLOG_DXE_GOP_READY, ((UINT32)MODE_HR << 12) | (UINT32)MODE_VR);

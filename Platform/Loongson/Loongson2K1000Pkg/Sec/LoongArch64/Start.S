@@ -92,7 +92,8 @@ ASM_PFX(_ModuleEntryPoint):
 	or	$t1, $t1, $t2
 	st.w	$t1, $t0, 0
 	ld.w	$t1, $t0, 8
-	ori	$t1, $t1, 0xf
+	li.w	$t2, 3		/* GENCFG1[3:0]: UART0 + UART3, four-wire mode */
+	bstrins.w $t1, $t2, 3, 0
 	st.w	$t1, $t0, 8
 	dbar	0
 
@@ -155,6 +156,12 @@ ASM_PFX(_ModuleEntryPoint):
 .LbadDdr:
 	la.pcrel $a0, .LddrError
 	bl	stringserial
+
+/* This path must remain usable even if DDR never became writable. */
+ASM_GLOBAL ASM_PFX(PreMemHalt)
+ASM_PFX(PreMemHalt):
+	li.w	$a0, 2
+	bl	LoongsonBeepRaw
 	b	DeadLoop
 # End of _ModuleEntryPoint
 

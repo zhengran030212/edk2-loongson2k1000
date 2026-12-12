@@ -105,12 +105,8 @@ ATTENTION:
 	ori	$t1, $t1, PLL_L1_ENA
 	st.d    $t1, $t0, 0
 
-11:
-	ld.d	$a0, $t0, 0
-	li.d	$a1, PLL_L1_LOCKED
-	and	$a0, $a1, $a0
-	beqz	$a0, 11b //wait_locked_sys
-	nop
+	bl      WaitPllLock
+	beqz    $a0, PreMemHalt
 
 	ld.d	$a0, $t0, 0
 	ori     $a0, $a0, PLL_CHANG_COMMIT
@@ -131,12 +127,8 @@ ATTENTION:
 	ori	$t1, $t1, PLL_L1_ENA
 	st.d    $t1, $t0, 0
 
-21:
-	ld.w	$a0, $t0, 0
-	li.w    $a1, PLL_MEM_LOCKED
-	and     $a0, $a0, $a1
-	beqz    $a0, 21b //wait_locked_ddr
-	nop
+	bl      WaitPllLock
+	beqz    $a0, PreMemHalt
 
 	ld.w	$a0, $t0, 0
 	ori	$a0, $a0, 0x3
@@ -157,12 +149,8 @@ ATTENTION:
 	ori	$t1, $t1, PLL_L1_ENA
 	st.d    $t1, $t0, 0
 
-21:
-	ld.w	$a0, $t0, 0
-	li.w    $a1, PLL_MEM_LOCKED
-	and     $a0, $a0, $a1
-	beqz    $a0, 21b //wait_locked_ddr
-	nop
+	bl      WaitPllLock
+	beqz    $a0, PreMemHalt
 
 	bl	initserial_later
 
@@ -185,12 +173,8 @@ ATTENTION:
 	ori	$t1, $t1, PLL_L1_ENA
 	st.d    $t1, $t0, 0
 
-21:
-	ld.w    $a0, $t0, 0
-	li.w    $a1, PLL_MEM_LOCKED
-	and     $a0, $a0, $a1
-	beqz    $a0, 21b
-	nop
+	bl      WaitPllLock
+	beqz    $a0, .Lpix1
 
 	ld.w    $a0, $t0, 0
 	ori     $a0, $a0, 0x1
@@ -199,6 +183,7 @@ ATTENTION:
 	bl     hexserial
 	nop
 
+.Lpix1:
 	MM_PRINTSTR ("\r\nPIX1        :")
 
 
@@ -212,12 +197,8 @@ ATTENTION:
 	ori	$t1, $t1, PLL_L1_ENA
 	st.d    $t1, $t0, 0
 
-21:
-	ld.w    $a0, $t0, 0
-	li.w    $a1, PLL_MEM_LOCKED
-	and     $a0, $a0, $a1
-	beqz    $a0, 21b
-	nop
+	bl      WaitPllLock
+	beqz    $a0, .LclocksDone
 
 	ld.w    $a0, $t0, 0
 	ori     $a0, $a0, 0x1
@@ -227,6 +208,34 @@ ATTENTION:
 	nop
 
 
+.LclocksDone:
 #endif
 	csrrd	$ra, 0x30
 	jr	$ra
+
+/* t0 is the current PLL control register. Report the physical register on
+ * timeout; the caller may skip a pixel clock or park before entering DDR. */
+WaitPllLock:
+    li.w    $t3, 0x1000000
+1:
+    ld.w    $a0, $t0, 0
+    bstrpick.w $a0, $a0, 16, 16
+    bnez    $a0, 2f
+    addi.w  $t3, $t3, -1
+    bnez    $t3, 1b
+    move    $t3, $ra
+    la.pcrel $a0, .LpllTimeout
+    bl      stringserial
+    move    $a0, $t0
+    bl      hexserial
+    la.pcrel $a0, .Lnewline
+    bl      stringserial
+    move    $ra, $t3
+    move    $a0, $zero
+2:
+    jr      $ra
+.section .rodata
+.LpllTimeout:
+    .asciz "\r\nLS2K1000LA SEC: PLL lock timeout @ "
+.Lnewline:
+    .asciz "\r\n"

@@ -30,7 +30,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential uuid-dev nasm acpica-tools device-tree-compiler xz-utils
+          sudo apt-get install -y build-essential uuid-dev python3-pil fonts-noto-cjk patch nasm acpica-tools device-tree-compiler xz-utils
 
       - name: Cache the Loongson cross toolchain
         id: tc

@@ -8,7 +8,6 @@ import time
 from pathlib import Path
 
 DDR_CALL = 0x900000001C002124
-DDR_RETURN = DDR_CALL + 4
 RAM_BYTES = 2 << 30
 
 
@@ -76,7 +75,7 @@ def read_prompt(monitor):
     return last
 
 
-def copy_ram(work):
+def copy_ram(work, return_pc):
     snapshot = work / "training.ram"
     with socket.socket(socket.AF_UNIX) as monitor:
         monitor.settimeout(60)
@@ -87,7 +86,7 @@ def copy_ram(work):
         monitor.sendall(b"info registers\n")
         registers = read_prompt(monitor)
         pc = re.search(rb"(?m)^pc:\s*([0-9a-fA-F]+)", registers)
-        if pc is None or int(pc.group(1), 16) != DDR_RETURN:
+        if pc is None or int(pc.group(1), 16) != return_pc:
             raise ValueError("donor did not stop at the DDR return instruction")
         # The ls2k model exposes its full 2 GiB RAM at this linear physical alias.
         monitor.sendall(f'pmemsave 0x100000000 0x80000000 "{snapshot}"\n'.encode())
@@ -113,12 +112,13 @@ def copy_ram(work):
     return digest.hexdigest()
 
 
-def after_ddr(work: Path, output: Path):
+def after_ddr(work: Path, output: Path, call_pc: int = DDR_CALL):
+    return_pc = call_pc + 4
     donor = Debug(work / "donor-gdb")
     cpu = Debug(work / "cpu-gdb")
     try:
-        cpu.stop_at(DDR_CALL)
-        donor.stop_at(DDR_RETURN)
+        cpu.stop_at(call_pc)
+        donor.stop_at(return_pc)
         general_registers = donor.packet("g")[: 32 * 16]
         if len(general_registers) != 32 * 16:
             raise ValueError("short donor register packet")
@@ -128,19 +128,19 @@ def after_ddr(work: Path, output: Path):
         def pc_hex(value):
             return value.to_bytes(8, "little").hex()
 
-        if original[read_pc : read_pc + 16] != pc_hex(DDR_CALL):
+        if original[read_pc : read_pc + 16] != pc_hex(call_pc):
             raise ValueError("CPU fixture stopped at a different instruction")
         # Register 32 (orig_a0) is read-only. The pinned QEMU G-packet handler
         # consumes zero input bytes for it, so PC immediately follows the GPRs.
-        cpu.expect_ok("G" + general_registers + pc_hex(DDR_RETURN))
+        cpu.expect_ok("G" + general_registers + pc_hex(return_pc))
         restored = cpu.packet("g")
         if restored[: 32 * 16] != general_registers or restored[
             read_pc : read_pc + 16
-        ] != pc_hex(DDR_RETURN):
+        ] != pc_hex(return_pc):
             raise ValueError("BSP registers did not verify")
-        checksum = copy_ram(work)
+        checksum = copy_ram(work, return_pc)
         (output / "checkpoint.txt").write_text(
-            f"DDR call {DDR_CALL:#x}, return {DDR_RETURN:#x}\nVerified GPRs 0 through 31 and PC\nVerified {RAM_BYTES} bytes of RAM, SHA-256 {checksum}\n"
+            f"DDR call {call_pc:#x}, return {return_pc:#x}\nVerified GPRs 0 through 31 and PC\nVerified {RAM_BYTES} bytes of RAM, SHA-256 {checksum}\n"
         )
         cpu.s.sendall(b"$c#63")
     except BaseException:

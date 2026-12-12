@@ -1,0 +1,906 @@
+--- a/Application/ModernSetupApp/ModernSetupApp.c
++++ b/Application/ModernSetupApp/ModernSetupApp.c
+@@ -453,20 +453,20 @@
+
+     if ((Focus == SetupFocusContent) && (Page == PageBoot) && (Event.Type == ModernUiInputOther)) {
+       if (ModernSetupBootSelectionIsNativeFallback (BootSelection, ModernSetupGetPageSelectableCount (&Ui, PageBoot))) {
+-        UnicodeSPrint (StatusMessage, sizeof (StatusMessage), L"Press Enter to open Native Boot Manager / Boot Maintenance");
++        UnicodeSPrint (StatusMessage, sizeof (StatusMessage), ModernSetupCatalogUi (L"Press Enter to open Native Boot Manager / Boot Maintenance", L"按回车进入启动维护"));
+         Redraw = TRUE;
+       } else {
+         switch (Event.UnicodeChar) {
+           case L'n':
+           case L'N':
+             Status = ModernSetupSetSelectedBootNext (BootSelection);
+-            UnicodeSPrint (StatusMessage, sizeof (StatusMessage), L"BootNext set: %r", Status);
++            UnicodeSPrint (StatusMessage, sizeof (StatusMessage), ModernSetupCatalogUi (L"BootNext set: %r", L"已设置下次启动：%r"), Status);
+             Redraw = TRUE;
+             break;
+           case L'c':
+           case L'C':
+             Status = ModernSetupClearBootNext ();
+-            UnicodeSPrint (StatusMessage, sizeof (StatusMessage), L"BootNext cleared: %r", Status);
++            UnicodeSPrint (StatusMessage, sizeof (StatusMessage), ModernSetupCatalogUi (L"BootNext cleared: %r", L"已清除下次启动：%r"), Status);
+             Redraw = TRUE;
+             break;
+           case L'+':
+@@ -675,7 +675,7 @@
+           Redraw = TRUE;
+         } else if (Page == PageDevices) {
+           Status = ModernSetupOpenSelectedDeviceEntry (DeviceSelection);
+-          UnicodeSPrint (StatusMessage, sizeof (StatusMessage), L"FormBrowser returned: %r", Status);
++          UnicodeSPrint (StatusMessage, sizeof (StatusMessage), ModernSetupCatalogUi (L"FormBrowser returned: %r", L"设置表单已返回：%r"), Status);
+           Redraw = TRUE;
+         } else if (Page == PagePreferences) {
+           if (mModernSetupPreferencePopupOpen) {
+--- a/Application/ModernSetupApp/ModernSetupAppActions.c
++++ b/Application/ModernSetupApp/ModernSetupAppActions.c
+@@ -423,6 +423,10 @@
+                        MAX (1, Layout->Panel.Width);
+   Layout->FirstRowY  = Layout->Panel.Y + TitleArea;
+   AvailableHeight    = (Layout->Panel.Height > TitleArea) ? (Layout->Panel.Height - TitleArea) : 0;
++  // The device list paints two 26-pixel group headers and a 6-pixel gap.
++  if (AllowPreviewPane) {
++    AvailableHeight = (AvailableHeight > 58) ? AvailableHeight - 58 : 0;
++  }
+   AvailableRows      = (AvailableHeight >= Layout->RowHeight) ?
+                        ((AvailableHeight + Layout->RowStride - Layout->RowHeight) / Layout->RowStride) :
+                        0;
+--- a/Application/ModernSetupApp/ModernSetupAppChrome.c
++++ b/Application/ModernSetupApp/ModernSetupAppChrome.c
+@@ -136,6 +136,56 @@
+   return mEnglishCompactTabLabels[Page];
+ }
+
++STATIC
++CONST CHAR16 *
++ModernSetupNavLabel (IN CONST CHAR16 *Label)
++{
++  STATIC CONST struct { CONST CHAR16 *English; CONST CHAR16 *Chinese; } Labels[] = {
++    { L"Advanced", L"高级" },
++    { L"Platform", L"平台" },
++    { L"Main", L"主页" },
++    { L"Overview", L"概览" },
++    { L"Dashboard", L"系统状态" },
++    { L"System", L"系统" },
++    { L"Inventory", L"设备清单" },
++    { L"Devices", L"设备" },
++    { L"Firmware", L"固件" },
++    { L"Service", L"服务" },
++    { L"Diagnostics", L"诊断" },
++    { L"Management", L"管理" },
++    { L"Assets", L"设备资产" },
++    { L"Runtime", L"运行状态" },
++    { L"Power", L"电源" },
++    { L"Performance", L"性能" },
++    { L"Quick", L"快捷设置" },
++    { L"UX", L"界面" },
++    { L"Preferences", L"偏好设置" },
++    { L"Boot", L"启动" },
++    { L"Order", L"启动顺序" },
++    { L"Entries", L"启动项" },
++    { L"Security", L"安全" },
++    { L"Posture", L"安全状态" },
++    { L"Controls", L"控制" },
++    { L"Exit", L"退出" },
++    { L"Save", L"保存" },
++    { L"Actions", L"操作" },
++    { L"Setting Catalog", L"配置目录" },
++    { L"Native Tools", L"启动维护" },
++    { L"Secure Boot", L"安全启动" },
++    { L"TPM", L"TPM" },
++    { L"Reset", L"复位" },
++    { L"Language", L"语言" },
++  };
++  UINTN Index;
++
++  for (Index = 0; Index < ARRAY_SIZE (Labels); ++Index) {
++    if (StrCmp (Label, Labels[Index].English) == 0) {
++      return ModernSetupCatalogUi (Label, Labels[Index].Chinese);
++    }
++  }
++  return Label;
++}
++
+ /**
+   Build the displayed page hierarchy for the title area.
+
+@@ -233,7 +283,7 @@
+       break;
+   }
+
+-  UnicodeSPrint (Buffer, BufferSize, L"%s > %s > %s", Level1, Level2, Level3);
++  UnicodeSPrint (Buffer, BufferSize, L"%s > %s > %s", ModernSetupNavLabel (Level1), ModernSetupNavLabel (Level2), ModernSetupNavLabel (Level3));
+ }
+
+
+@@ -504,7 +554,7 @@
+     }
+
+     ModernUiDrawText (Ui, Rail.X + 28, RowY + 9,
+-      (Groups == AdvancedGroups && Index == 1) ? ModernSetupCatalogUi (L"Setting Catalog", L"配置目录") : Groups[Index],
++      ModernSetupNavLabel (Groups[Index]),
+       RowText, RowBackground);
+     RowY += 42;
+   }
+--- a/Application/ModernSetupApp/ModernSetupAppDashboard.c
++++ b/Application/ModernSetupApp/ModernSetupAppDashboard.c
+@@ -90,7 +90,7 @@
+   }
+
+   Background = ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 30);
+-  LabelWidth = (Width > 240) ? 180 : (Width / 2);
++  LabelWidth = MIN (180, Width * 2 / 5);
+   ValueX     = X + LabelWidth;
+   ModernUiDrawTextFit (Ui, X, Y, LabelWidth - 8, Label, Theme->MutedText, Background);
+   ModernUiDrawTextFit (Ui, ValueX, Y, (Width > LabelWidth) ? (Width - LabelWidth) : Width, Value, Theme->Text, Background);
+@@ -397,7 +397,7 @@
+   if (Providers.Platform.MemoryDetail[0] != L'\0') {
+     UnicodeSPrint (MemoryText, sizeof (MemoryText), L"%lu MB (%s)", Providers.Platform.MemorySizeMb, Providers.Platform.MemoryDetail);
+   } else {
+-    UnicodeSPrint (MemoryText, sizeof (MemoryText), L"%lu MB", Providers.Platform.MemorySizeMb);
++    UnicodeSPrint (MemoryText, sizeof (MemoryText), L"%lu MiB", Providers.Platform.MemorySizeMb);
+   }
+   UnicodeSPrint (ArchitectureText, sizeof (ArchitectureText), L"%s", Providers.Platform.Architecture);
+   UnicodeSPrint (
+@@ -517,26 +517,23 @@
+     //
+     UINTN  RowY;
+
+-    RowY = SystemPanel.Y + 58;
+-    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringFirmwareVendor), Providers.Platform.FirmwareVendor);
+-    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringFirmwareRevision), Providers.Platform.FirmwareRevision);
++    RowY = SystemPanel.Y + 55;
+     RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, Zh ? L"平台" : L"Platform", Providers.Platform.Platform);
+     RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, L"CPU", Providers.Platform.Processor);
+-    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringFormFactor), Providers.Platform.FormFactor);
++    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, Zh ? L"内存" : L"Memory", MemoryText);
+     RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringBootMode), Providers.Platform.BootMode);
+-    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, Zh ? L"内存" : L"Memory", MemoryText);
+-    if (TopHeight >= 260) {
+-      RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringDisplay), Resolution);
++    if (RowY + 20 < SystemPanel.Y + TopHeight) {
++      DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringFirmwareVendor), Providers.Platform.FirmwareVendor);
+     }
+   }
+
+   if (MonitorPanel.Width > 0) {
+     DrawDashboardSection (Ui, Theme, MonitorPanel, Zh ? L"平台健康" : L"Hardware Monitor", FALSE);
+     ModernUiDrawText (Ui, MonitorPanel.X + 22, MonitorPanel.Y + 58, L"CPU", Theme->WarningText, PanelBackground);
+-    DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 88, MonitorPanel.Width - 44, Zh ? L"Arch" : L"Architecture", ArchitectureText);
+-    DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 120, MonitorPanel.Width - 44, Zh ? L"Provider" : L"Provider", L"UEFI");
++    DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 88, MonitorPanel.Width - 44, Zh ? L"架构" : L"Architecture", ArchitectureText);
++    DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 120, MonitorPanel.Width - 44, Zh ? L"输出" : L"Display", Resolution);
+     ModernUiFillRect (Ui, (MODERN_UI_RECT){ MonitorPanel.X + 22, MonitorPanel.Y + 154, MonitorPanel.Width - 44, 1 }, Theme->Border);
+-    ModernUiDrawText (Ui, MonitorPanel.X + 22, MonitorPanel.Y + 178, Zh ? L"Provider状态" : L"Providers", Theme->WarningText, PanelBackground);
++    ModernUiDrawText (Ui, MonitorPanel.X + 22, MonitorPanel.Y + 178, Zh ? L"固件服务" : L"Firmware services", Theme->WarningText, PanelBackground);
+     DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 208, MonitorPanel.Width - 44, Zh ? L"健康" : L"Health", DashboardProviderHealthText (ProviderHealth.State));
+     if (TopHeight >= 270) {
+       DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 240, MonitorPanel.Width - 44, Zh ? L"状态" : L"Coverage", ProviderCountText);
+@@ -583,7 +580,7 @@
+           DrawDashboardTile (Ui, Theme, QuickCard, ModernUiGetString (ModernUiStringPageDevices), DeviceCount, DeviceDetailText, TRUE, (BOOLEAN)((Focus == SetupFocusContent) && (Selection == CardIndex)));
+           break;
+         case 3:
+-          DrawDashboardTile (Ui, Theme, QuickCard, Zh ? L"Provider状态" : L"Provider Status", DashboardProviderHealthText (ProviderHealth.State), ProviderDetailText, (BOOLEAN)(ProviderHealth.State == ModernSetupProviderHealthReady), (BOOLEAN)((Focus == SetupFocusContent) && (Selection == CardIndex)));
++          DrawDashboardTile (Ui, Theme, QuickCard, Zh ? L"固件服务" : L"Provider Status", DashboardProviderHealthText (ProviderHealth.State), ProviderDetailText, (BOOLEAN)(ProviderHealth.State == ModernSetupProviderHealthReady), (BOOLEAN)((Focus == SetupFocusContent) && (Selection == CardIndex)));
+           break;
+         case 4:
+           DrawDashboardTile (Ui, Theme, QuickCard, ModernUiGetString (ModernUiStringPageFirmware), FirmwareValueText, FirmwareDetailText, (BOOLEAN)!EFI_ERROR (Providers.FirmwareStatus), (BOOLEAN)((Focus == SetupFocusContent) && (Selection == CardIndex)));
+--- a/Application/ModernSetupApp/ModernSetupAppPages.c
++++ b/Application/ModernSetupApp/ModernSetupAppPages.c
+@@ -315,7 +315,7 @@
+     Ui,
+     Layout.RowX,
+     Layout.Panel.Y + 20,
+-    L"Uses the UEFI boot list. Enter boots; N/C set or clear BootNext.",
++    ModernSetupCatalogUi (L"Uses the UEFI boot list. Enter boots; N/C set or clear BootNext.", L"回车启动所选项，N 设置一次性启动，C 清除。"),
+     Theme->MutedText,
+     Theme->Surface
+     );
+@@ -324,7 +324,7 @@
+     Layout.RowX,
+     Layout.Panel.Y + 38,
+     Layout.RowWidth,
+-    L"Default Boot#### rows move with +/-. Advanced policy edits stay in Native Boot Tools.",
++    ModernSetupCatalogUi (L"Default Boot#### rows move with +/-. Advanced policy edits stay in Native Boot Tools.", L"+ / - 调整启动顺序。添加启动项或从文件启动，请进入启动维护。"),
+     Theme->MutedText,
+     Theme->Surface
+     );
+@@ -351,7 +351,7 @@
+
+   for (Index = 0; (Index < BootOptionCount) && (Index < MAX_BOOT_ROWS) && ((Index + MODERN_SETUP_NATIVE_BOOT_TOOLS_ROW_COUNT) < Layout.MaxVisibleRows); Index++) {
+     Y           = Layout.FirstRowY + (Index * Layout.RowStride);
+-    State                  = BootOptions[Index].Active ? L"On" : L"Off";
++    State                  = BootOptions[Index].Active ? ModernSetupCatalogUi (L"On", L"启用") : ModernSetupCatalogUi (L"Off", L"停用");
+     IsSelected             = (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected));
+     IsDefaultBootCandidate = ModernSetupBootOptionIsDefaultBootCandidate (&BootOptions[Index]);
+     UnicodeSPrint (
+@@ -367,10 +367,10 @@
+       sizeof (Value),
+       L"%s%s/%s%s%s",
+       State,
+-      BootOptions[Index].Hidden ? L"/Hid" : L"",
++      BootOptions[Index].Hidden ? ModernSetupCatalogUi (L"/Hid", L" / 隐藏") : L"",
+       BootOptions[Index].Category,
+-      IsDefaultBootCandidate ? L"" : L"/Next",
+-      (BootNextPresent && (BootNext == BootOptions[Index].OptionNumber)) ? L"/BootNext" : L""
++      IsDefaultBootCandidate ? L"" : ModernSetupCatalogUi (L"/Next", L" / 手动"),
++      (BootNextPresent && (BootNext == BootOptions[Index].OptionNumber)) ? ModernSetupCatalogUi (L"/BootNext", L" / 下次启动") : L""
+       );
+     RowModel.Rect      = (MODERN_UI_RECT){ Layout.RowX, Y - 8, Layout.RowWidth, Layout.RowHeight - 8 };
+     RowModel.Prompt    = Line;
+@@ -395,8 +395,8 @@
+   Y = Layout.FirstRowY + (Index * Layout.RowStride);
+   IsSelected = (BOOLEAN)((Focus == SetupFocusContent) && ModernSetupBootSelectionIsNativeFallback (Selected, MIN (ModernSetupGetBootSelectableCount (), Layout.MaxVisibleRows)));
+   RowModel.Rect      = (MODERN_UI_RECT){ Layout.RowX, Y - 8, Layout.RowWidth, Layout.RowHeight - 8 };
+-  RowModel.Prompt    = L"Native Boot Tools";
+-  RowModel.Value     = L"Open >";
++  RowModel.Prompt    = ModernSetupCatalogUi (L"Native Boot Tools", L"启动维护");
++  RowModel.Value     = ModernSetupCatalogUi (L"Open >", L"打开");
+   RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowNormal;
+   RowModel.ValueType = ModernUiValueText;
+   ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
+@@ -408,7 +408,7 @@
+     Layout.RowX + Layout.HorizontalPad,
+     Y + 18,
+     DetailWidth,
+-    L"Boot Maintenance; native boot picker if unavailable",
++    ModernSetupCatalogUi (L"Boot Maintenance; native boot picker if unavailable", L"启动项、驱动、控制台和启动文件"),
+     Theme->MutedText,
+     IsSelected ? Theme->SelectedBand : Theme->Surface
+     );
+@@ -493,7 +493,7 @@
+   )
+ {
+   if (Item == NULL) {
+-    return L"Preview-only; edits happen in native FormBrowser.";
++    return ModernSetupCatalogUi (L"Preview-only; edits happen in native FormBrowser.", L"进入表单修改");
+   }
+
+   if (Item->Policy.Unsupported) {
+@@ -513,10 +513,10 @@
+   }
+
+   if (Item->Policy.ReadOnly) {
+-    return L"Preview-only; no edits here.";
+-  }
+-
+-  return L"Preview-only; edits happen in native FormBrowser.";
++    return ModernSetupCatalogUi (L"Preview-only; no edits here.", L"只读");
++  }
++
++  return ModernSetupCatalogUi (L"Preview-only; edits happen in native FormBrowser.", L"进入表单修改");
+ }
+
+ STATIC
+@@ -672,13 +672,13 @@
+   }
+
+   Background = ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 30);
+-  DrawProviderSummarySection (Ui, Theme, Rect, L"Native setup preview", TRUE);
++  DrawProviderSummarySection (Ui, Theme, Rect, ModernSetupCatalogUi (L"Native setup preview", L"设置预览"), TRUE);
+   ModernUiDrawTextFit (
+     Ui,
+     Rect.X + 18,
+     Rect.Y + 40,
+     Rect.Width - 36,
+-    L"Read-only mirror. Enter opens native FormBrowser for edits.",
++    ModernSetupCatalogUi (L"Read-only mirror. Enter opens native FormBrowser for edits.", L"按回车进入表单修改设置。"),
+     Theme->MutedText,
+     Background
+     );
+@@ -872,14 +872,14 @@
+     }
+   }
+
+-  UnicodeSPrint (Summary, sizeof (Summary), L"%u entries (%u HII, %u device)", EntryCount, HiiCount, EntryCount - HiiCount);
++  UnicodeSPrint (Summary, sizeof (Summary), ModernSetupCatalogUi (L"%u entries (%u HII, %u device)", L"共 %u 项（%u 个设置表单，%u 个设备）"), EntryCount, HiiCount, EntryCount - HiiCount);
+   ModernUiDrawText (Ui, Layout.RowX, Layout.Panel.Y + 20, Summary, Theme->MutedText, Theme->Surface);
+   ModernUiDrawTextFit (
+     Ui,
+     Layout.RowX,
+     Layout.Panel.Y + 38,
+     Layout.RowWidth,
+-    L"HII rows open native setup. Inventory rows are read-only device-path context.",
++    ModernSetupCatalogUi (L"HII rows open native setup. Inventory rows are read-only device-path context.", L"回车打开设置表单。下方列出固件识别的设备。"),
+     Theme->MutedText,
+     Theme->Surface
+     );
+@@ -888,7 +888,7 @@
+   VisibleRows = 0;
+
+   if (VisibleHiiCount > 0) {
+-    DrawProviderSubsectionHeader (Ui, Theme, Layout.RowX, RowY, Layout.RowWidth, L"HII formsets");
++    DrawProviderSubsectionHeader (Ui, Theme, Layout.RowX, RowY, Layout.RowWidth, ModernSetupCatalogUi (L"HII formsets", L"设备设置"));
+     RowY += 26;
+   }
+
+@@ -901,7 +901,7 @@
+     IsSelected = (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected));
+     RowModel.Rect      = (MODERN_UI_RECT){ Layout.RowX, RowY, Layout.RowWidth, Layout.RowHeight };
+     RowModel.Prompt    = Line;
+-    RowModel.Value     = L"HII >";
++    RowModel.Value     = (Layout.RowWidth > 396) ? ModernSetupCatalogUi (L"HII >", L"设置") : NULL;
+     RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowNormal;
+     RowModel.ValueType = ModernUiValueAction;
+     ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
+@@ -911,7 +911,7 @@
+
+   if ((VisibleDeviceCount > 0) && (VisibleRows < Layout.MaxVisibleRows)) {
+     RowY += (VisibleHiiCount > 0) ? 6 : 0;
+-    DrawProviderSubsectionHeader (Ui, Theme, Layout.RowX, RowY, Layout.RowWidth, L"Device inventory");
++    DrawProviderSubsectionHeader (Ui, Theme, Layout.RowX, RowY, Layout.RowWidth, ModernSetupCatalogUi (L"Device inventory", L"设备列表"));
+     RowY += 26;
+   }
+
+@@ -924,7 +924,7 @@
+     IsSelected = (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected));
+     RowModel.Rect      = (MODERN_UI_RECT){ Layout.RowX, RowY, Layout.RowWidth, Layout.RowHeight };
+     RowModel.Prompt    = Line;
+-    RowModel.Value     = L"Device";
++    RowModel.Value     = (Layout.RowWidth > 396) ? ModernSetupCatalogUi (L"Device", L"设备") : NULL;
+     RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowNormal;
+     RowModel.ValueType = ModernUiValueText;
+     ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
+@@ -933,7 +933,7 @@
+   }
+
+   if (EntryCount == 0) {
+-    ModernUiDrawText (Ui, Layout.RowX, Layout.FirstRowY, L"No HII formsets found.", Theme->Warning, Theme->Surface);
++    ModernUiDrawText (Ui, Layout.RowX, Layout.FirstRowY, ModernSetupCatalogUi (L"No HII formsets found.", L"未发现设置表单。"), Theme->Warning, Theme->Surface);
+   }
+
+   if (ShowPreview) {
+@@ -2338,6 +2338,7 @@
+   BOOLEAN HasBackground;
+
+   HasBackground = ModernSetupDrawPageBase (Ui, Theme, Page);
++  Ui->TransparentText = HasBackground;
+   ModernSetupDrawHeader (Ui, Theme, HasBackground);
+   ModernSetupDrawTabs (Ui, Theme, Page, Focus);
+   ModernSetupDrawPageTitle (Ui, Theme, Page);
+@@ -2393,5 +2394,6 @@
+   }
+
+   ModernSetupDrawFooter (Ui, Theme, Focus, StatusMessage);
++  Ui->TransparentText = FALSE;
+   ModernSetupReleaseHomeBackground ();
+ }
+--- a/Include/ModernUi/ModernUiPlatformTables.h
++++ b/Include/ModernUi/ModernUiPlatformTables.h
+@@ -18,6 +18,13 @@
+ #include <Uefi.h>
+ #include <IndustryStandard/SmBios.h>
+ #include <Protocol/Smbios.h>                  // EFI_SMBIOS_TYPE / EFI_SMBIOS_TABLE_HEADER
++
++/** Read the first string in an installed device-tree property. */
++CONST CHAR8 *
++ModernUiDeviceTreeString (
++  IN CONST CHAR8 *Path,
++  IN CONST CHAR8 *Property
++  );
+
+ /**
+   Return TRUE when the SMBIOS protocol is installed.
+--- a/Include/ModernUi/ModernUiRenderer.h
++++ b/Include/ModernUi/ModernUiRenderer.h
+@@ -40,6 +40,7 @@
+   EFI_HII_FONT_PROTOCOL           *Font;
+   UINTN                           Width;
+   UINTN                           Height;
++  BOOLEAN                         TransparentText;
+ } MODERN_UI_RENDER_CONTEXT;
+
+ typedef enum {
+--- a/Library/ModernUiCustomizedDisplayLib/CustomizedDisplayLib.uni
++++ b/Library/ModernUiCustomizedDisplayLib/CustomizedDisplayLib.uni
+@@ -21,41 +21,60 @@
+ /=#
+
+ #langdef en-US "English"
++#langdef zh-Hans "简体中文"
+ #langdef fr-FR "Français"
+
+ #string ENTER_STRING                   #language en-US  "<Enter>=Select Entry"
++                                      #language zh-Hans  "回车选择"
+                                        #language fr-FR  "<Enter>=Choisir l'Entrée"
+ #string ENTER_COMMIT_STRING            #language en-US  "<Enter>=Complete Entry"
++                                      #language zh-Hans  "回车确认"
+                                        #language fr-FR  "<Enter>=Compléter l'Entrée"
+ #string ENTER_ESCAPE_STRING            #language en-US  "Esc=Exit Entry"
++                                      #language zh-Hans  "Esc 取消输入"
+                                        #language fr-FR  "Esc=Sortir l'Entrée"
+ #string ESCAPE_STRING                  #language en-US  "Esc=Exit"
++                                      #language zh-Hans  "Esc 返回"
+                                        #language fr-FR  "Esc=Sortir"
+ #string ADJUST_NUMBER                  #language en-US  "+/- =Adjust Value"
++                                      #language zh-Hans  "+ / - 调整数值"
+                                        #language fr-FR  "+/- =Ajuster la valeur"
+ #string PLUS_STRING                    #language en-US  "+ =Move Selection Up"
++                                      #language zh-Hans  "+ 上移"
+                                        #language fr-FR  "+ =Relever le choix"
+ #string MINUS_STRING                   #language en-US  "- =Move Selection Down"
++                                      #language zh-Hans  "- 下移"
+                                        #language fr-FR  "- =Abaisser le choix"
+ #string MOVE_HIGHLIGHT                 #language en-US  "=Move Highlight"
++                                      #language zh-Hans  "上下选择"
+                                        #language fr-FR  "=Essentiel de mouvement"
+ #string DEC_NUMERIC_INPUT              #language en-US  "0123456789 are valid inputs"
++                                      #language zh-Hans  "请输入十进制数字"
+                                        #language fr-FR  "0123456789 sont des données valides"
+ #string HEX_NUMERIC_INPUT              #language en-US  "0-9 a-f are valid inputs"
++                                      #language zh-Hans  "请输入十六进制数字"
+                                        #language fr-FR  "0-9 a-f sont des données valides"
+ #string TOGGLE_CHECK_BOX               #language en-US  "<Spacebar>Toggle Checkbox"
++                                      #language zh-Hans  "空格切换"
+                                        #language fr-FR  "<Spacebar>Bascule la Case de pointage"
+ #string NV_UPDATE_MESSAGE              #language en-US  "Configuration changed"
++                                      #language zh-Hans  "有未保存的修改"
+                                        #language fr-FR  "Configuration changed"
+ #string INPUT_ERROR_MESSAGE            #language en-US  "!!"
++                                      #language zh-Hans  "!!"
+                                        #language fr-FR  "!!"
+ #string EMPTY_STRING                   #language en-US  ""
++                                      #language zh-Hans  ""
+                                        #language fr-FR  ""
+ #string ARE_YOU_SURE_YES               #language en-US  "Y"
++                                      #language zh-Hans  "Y"
+                                        #language fr-FR  "Y"
+ #string ARE_YOU_SURE_NO                #language en-US  "N"
++                                      #language zh-Hans  "N"
+                                        #language fr-FR  "N"
+ #string SAVE_CHANGES                   #language en-US  "Changes have not saved. Save Changes and exit?"
++                                      #language zh-Hans  "保存修改并退出？"
+                                        #language fr-FR  "Enregistrer les modifications et quitter?"
+ #string ARE_YOU_SURE                   #language en-US  "Press 'Y' to save and exit, 'N' to discard and exit, 'ESC' to cancel."
++                                      #language zh-Hans  "Y 保存并退出，N 放弃并退出，Esc 取消。"
+                                        #language fr-FR  "Pressez 'Y' pour sauvegarder et quitter, 'N' de se défaire et de sortie"
+--- a/Library/ModernUiCustomizedDisplayLib/CustomizedDisplayLibInternal.c
++++ b/Library/ModernUiCustomizedDisplayLib/CustomizedDisplayLibInternal.c
+@@ -539,7 +539,7 @@
+       Layout->Statement.LeftColumn * CellWidth + 8,
+       LabelY,
+       (HelpLeftColumn - Layout->Statement.LeftColumn) * CellWidth - 16,
+-      L"FORM SETTINGS",
++      ((AsciiStrnCmp (ModernUiGetLanguage (), "zh", 2) == 0) ? L"设置选项" : L"FORM SETTINGS"),
+       Theme->MutedText,
+       Theme->BackgroundBlack
+       );
+@@ -550,7 +550,7 @@
+     LabelX,
+     LabelY,
+     LabelWidth,
+-    L"CONTEXT HELP",
++    ((AsciiStrnCmp (ModernUiGetLanguage (), "zh", 2) == 0) ? L"说明" : L"CONTEXT HELP"),
+     ModernUiBlendColor (Theme->AccentYellow, Theme->MutedText, 50),
+     Theme->BackgroundBlack
+     );
+@@ -2210,7 +2210,10 @@
+
+   String = HiiGetString (HiiHandle, Token, NULL);
+   if (String == NULL) {
+-    String = AllocateCopyPool (StrSize (mLibUnknownString), mLibUnknownString);
++    String = HiiGetString (HiiHandle, Token, "en-US");
++    if (String == NULL) {
++      String = AllocateCopyPool (sizeof (L"!"), L"!");
++    }
+     ASSERT (String != NULL);
+   }
+
+--- a/Library/ModernUiEngineLib/ModernUiEngineLib.c
++++ b/Library/ModernUiEngineLib/ModernUiEngineLib.c
+@@ -499,6 +499,12 @@
+   RailGetSystemName (SystemName, ARRAY_SIZE (SystemName));
+   RailGetCpuModel (CpuModel, ARRAY_SIZE (CpuModel));
+   RailGetMemorySummary (MemSummary, ARRAY_SIZE (MemSummary));
++  if (SystemName[0] == CHAR_NULL) {
++    CONST CHAR8 *Model = ModernUiDeviceTreeString ("/", "model");
++    if (Model != NULL) {
++      UnicodeSPrint (SystemName, sizeof (SystemName), L"%a", Model);
++    }
++  }
+   SystemText = (SystemName[0] != L'\0') ? SystemName : GetPlatformName ();
+
+   //
+--- a/Library/ModernUiLvglRendererLib/ModernUiRendererLib.c
++++ b/Library/ModernUiLvglRendererLib/ModernUiRendererLib.c
+@@ -508,7 +508,8 @@
+   IN UINTN                          Y,
+   IN CONST MODERN_UI_BUILTIN_GLYPH  *Glyph,
+   IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Color,
+-  IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Background
++  IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Background,
++  IN BOOLEAN                        Transparent
+   )
+ {
+   UINTN  Row;
+@@ -524,6 +525,9 @@
+     for (Column = 0; (Column < Glyph->Width) && ((X + Column) < mCanvasW); Column++) {
+       Alpha          = Glyph->Bitmap[Row * Glyph->Width + Column];
+       Pixel          = &mCanvasBuf[(Y + Row) * mCanvasW + (X + Column)];
++      if (Transparent) {
++        Background = *Pixel;
++      }
+       Pixel->Red     = (UINT8)(((UINTN)Background.Red * (255 - Alpha) + (UINTN)Color.Red * Alpha) / 255);
+       Pixel->Green   = (UINT8)(((UINTN)Background.Green * (255 - Alpha) + (UINTN)Color.Green * Alpha) / 255);
+       Pixel->Blue    = (UINT8)(((UINTN)Background.Blue * (255 - Alpha) + (UINTN)Color.Blue * Alpha) / 255);
+@@ -559,7 +563,8 @@
+   IN CONST CHAR8                    *Ascii,
+   IN UINTN                          PixelWidth,
+   IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Color,
+-  IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Background
++  IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Background,
++  IN BOOLEAN                        Transparent
+   )
+ {
+   lv_layer_t           Layer;
+@@ -606,7 +611,9 @@
+   lv_draw_rect_dsc_init (&RectDsc);
+   RectDsc.bg_color = ToLvColor (Background);
+   RectDsc.bg_opa   = LV_OPA_COVER;
+-  lv_draw_rect (&Layer, &RectDsc, &BgCoords);
++  if (!Transparent) {
++    lv_draw_rect (&Layer, &RectDsc, &BgCoords);
++  }
+
+   lv_draw_label_dsc_init (&LabelDsc);
+   LabelDsc.text  = (const char *)Ascii;
+@@ -720,7 +727,7 @@
+             RunLen    = 0;
+           }
+
+-          Status = DrawBuiltinGlyphCanvas (CurrentX, Y, Glyph, Color, Background);
++          Status = DrawBuiltinGlyphCanvas (CurrentX, Y, Glyph, Color, Background, Context->TransparentText);
+           if (EFI_ERROR (Status)) {
+             ReturnStatus = Status;
+           }
+@@ -778,7 +785,7 @@
+     Run16[RunLen] = L'\0';
+     Ascii[RunLen] = '\0';
+     RunWidth      = ModernUiMeasureText (Run16);
+-    Status        = DrawLvglAsciiRun (CurrentX, Y, Ascii, RunWidth, Color, Background);
++    Status        = DrawLvglAsciiRun (CurrentX, Y, Ascii, RunWidth, Color, Background, Context->TransparentText);
+     if (EFI_ERROR (Status)) {
+       ReturnStatus = Status;
+     }
+--- a/Library/ModernUiPlatformDataLib/ModernUiPlatformDataLib.c
++++ b/Library/ModernUiPlatformDataLib/ModernUiPlatformDataLib.c
+@@ -870,10 +870,22 @@
+   //
+   GetSmbiosSystemName (Summary->Platform, ARRAY_SIZE (Summary->Platform));
+   if (Summary->Platform[0] == L'\0') {
+-    UnicodeSPrint (Summary->Platform, sizeof (Summary->Platform), L"UEFI platform");
++    CONST CHAR8 *Model = ModernUiDeviceTreeString ("/", "model");
++    if (Model != NULL) {
++      UnicodeSPrint (Summary->Platform, sizeof (Summary->Platform), L"%a", Model);
++    } else {
++      StrCpyS (Summary->Platform, ARRAY_SIZE (Summary->Platform), L"UEFI platform");
++    }
+   }
+
+   GetSmbiosProcessor (Summary->Processor, ARRAY_SIZE (Summary->Processor));
++  if ((Summary->Processor[0] == CHAR_NULL) || (StrCmp (Summary->Processor, L"N/A") == 0)) {
++    CONST CHAR8 *Cpu = ModernUiDeviceTreeString ("/cpus/cpu@0", "compatible");
++    if (Cpu != NULL) {
++      UnicodeSPrint (Summary->Processor, sizeof (Summary->Processor), L"%a", Cpu);
++    }
++  }
++
+   GetSmbiosProcessorSpeed (Summary->ProcessorSpeed, ARRAY_SIZE (Summary->ProcessorSpeed));
+   GetSmbiosCache (Summary->Cache, ARRAY_SIZE (Summary->Cache));
+   GetMpLogicalProcessors (Summary->LogicalProcessors, ARRAY_SIZE (Summary->LogicalProcessors));
+--- a/Library/ModernUiPlatformTablesLib/ModernUiPlatformTablesLib.c
++++ b/Library/ModernUiPlatformTablesLib/ModernUiPlatformTablesLib.c
+@@ -19,7 +19,39 @@
+ #include <IndustryStandard/Acpi.h>
+ #include <Protocol/Smbios.h>
+ #include <Guid/Acpi.h>
++#include <Guid/Fdt.h>
++#include <Library/FdtLib.h>
+ #include <ModernUi/ModernUiPlatformTables.h>
++
++CONST CHAR8 *
++ModernUiDeviceTreeString (
++  IN CONST CHAR8 *Path,
++  IN CONST CHAR8 *Property
++  )
++{
++  VOID        *Tree;
++  INT32       Node;
++  INT32       Length;
++  CONST CHAR8 *Value;
++
++  if (EFI_ERROR (EfiGetSystemConfigurationTable (&gFdtTableGuid, &Tree)) ||
++      (FdtCheckHeader (Tree) != 0)) {
++    return NULL;
++  }
++
++  Node = FdtPathOffset (Tree, Path);
++  if (Node < 0) {
++    return NULL;
++  }
++
++  Value = FdtGetProp (Tree, Node, Property, &Length);
++  if ((Value == NULL) || (Length < 2) || (Value[0] == '\0') ||
++      (Value[Length - 1] != '\0')) {
++    return NULL;
++  }
++
++  return Value;
++}
+
+ /**
+   Return TRUE when the SMBIOS protocol is installed.
+--- a/Library/ModernUiPlatformTablesLib/ModernUiPlatformTablesLib.inf
++++ b/Library/ModernUiPlatformTablesLib/ModernUiPlatformTablesLib.inf
+@@ -26,6 +26,7 @@
+ [LibraryClasses]
+   BaseLib
+   BaseMemoryLib
++  FdtLib
+   UefiBootServicesTableLib
+   UefiLib
+
+@@ -33,5 +34,6 @@
+   gEfiSmbiosProtocolGuid
+
+ [Guids]
++  gFdtTableGuid
+   gEfiAcpiTableGuid
+   gEfiAcpi10TableGuid
+--- a/Library/ModernUiStringLib/ModernUiStringLib.c
++++ b/Library/ModernUiStringLib/ModernUiStringLib.c
+@@ -9,6 +9,7 @@
+ **/
+
+ #include <Uefi.h>
++#include <Guid/GlobalVariable.h>
+ #include <Library/BaseLib.h>
+ #include <Library/BaseMemoryLib.h>
+ #include <Library/PcdLib.h>
+@@ -16,7 +17,7 @@
+
+ #include <ModernUi/ModernUiString.h>
+
+-#define MODERN_SETUP_LANGUAGE_VARIABLE  L"ModernSetupLanguage"
++#define MODERN_SETUP_LANGUAGE_VARIABLE  L"PlatformLang"
+ #define MODERN_SETUP_LANGUAGE_MAX_SIZE  16
+
+ STATIC CHAR8    mActiveLanguage[MODERN_SETUP_LANGUAGE_MAX_SIZE];
+@@ -551,7 +552,7 @@
+   ZeroMem (VariableLanguage, sizeof (VariableLanguage));
+   Status = gRT->GetVariable (
+                   MODERN_SETUP_LANGUAGE_VARIABLE,
+-                  &gModernSetupPkgTokenSpaceGuid,
++                  &gEfiGlobalVariableGuid,
+                   NULL,
+                   &Size,
+                   VariableLanguage
+@@ -652,17 +653,21 @@
+     return Status;
+   }
+
+-  SetActiveLanguageBuffer (Normalized);
+   if (!Persist) {
++    SetActiveLanguageBuffer (Normalized);
+     return EFI_SUCCESS;
+   }
+
+   Attributes = EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS;
+-  return gRT->SetVariable (
++  Status = gRT->SetVariable (
+                 MODERN_SETUP_LANGUAGE_VARIABLE,
+-                &gModernSetupPkgTokenSpaceGuid,
++                &gEfiGlobalVariableGuid,
+                 Attributes,
+                 AsciiStrSize (Normalized),
+                 (VOID *)Normalized
+                 );
+-}
++  if (!EFI_ERROR (Status)) {
++    SetActiveLanguageBuffer (Normalized);
++  }
++  return Status;
++}
+--- a/Library/ModernUiStringLib/ModernUiStringLib.inf
++++ b/Library/ModernUiStringLib/ModernUiStringLib.inf
+@@ -30,7 +30,7 @@
+   UefiRuntimeServicesTableLib
+
+ [Guids]
+-  gModernSetupPkgTokenSpaceGuid
++  gEfiGlobalVariableGuid
+
+ [FixedPcd]
+   gModernSetupPkgTokenSpaceGuid.PcdModernSetupDefaultLanguage
+--- a/Universal/ModernDisplayEngineDxe/FormDisplay.c
++++ b/Universal/ModernDisplayEngineDxe/FormDisplay.c
+@@ -201,7 +201,10 @@
+
+   String = HiiGetString (HiiHandle, Token, NULL);
+   if (String == NULL) {
+-    String = AllocateCopyPool (StrSize (mUnknownString), mUnknownString);
++    String = HiiGetString (HiiHandle, Token, "en-US");
++    if (String == NULL) {
++      String = AllocateCopyPool (sizeof (L"!"), L"!");
++    }
+     ASSERT (String != NULL);
+   }
+
+--- a/Universal/ModernDisplayEngineDxe/FormDisplayStr.uni
++++ b/Universal/ModernDisplayEngineDxe/FormDisplayStr.uni
+@@ -22,116 +22,174 @@
+
+ #langdef en-US "English"
+ #langdef fr-FR "Français"
++#langdef   zh-Hans "简体中文"
+
+ #string UNKNOWN_STRING                 #language en-US  "!"
++                                      #language zh-Hans  "!"
+                                        #language fr-FR  "!"
+ #string STATUS_BROWSER_ERROR           #language en-US  "Browser met some error, return!"
++                                       #language zh-Hans  "浏览器发生错误，返回！"
+                                        #language fr-FR  "Browser met some error, return!"
+ #string STATUS_BROWSER_FORM_NOT_FOUND  #language en-US  "Form not found, return!"
++                                       #language zh-Hans  "未找到表单，返回！"
+                                        #language fr-FR  "Form not found, return!"
+ #string STATUS_BROWSER_NO_SUBMIT_IF    #language en-US  "Not allowed to submit, return!"
++                                       #language zh-Hans  "不允许提交，返回！"
+                                        #language fr-FR  "Not allowed to submit, return!"
+ #string FUNCTION_NINE_STRING           #language en-US  "F9=Reset to Defaults"
++                                       #language zh-Hans  "F9=恢复默认"
+                                        #language fr-FR  "F9=Reset à Défauts"
+ #string FUNCTION_TEN_STRING            #language en-US  "F10=Save"
++                                       #language zh-Hans  "F10=保存"
+                                        #language fr-FR  "F10=Économiser"
+ #string SAVE_FAILED                    #language en-US  "Failed to Save"
++                                       #language zh-Hans  "保存失败"
+                                        #language fr-FR  "Échouer à économiser"
+ #string NO_SUBMIT_IF_CHECK_FAILED      #language en-US  "NO_SUBMIT_IF check fail."
++                                      #language zh-Hans  "设置未通过提交校验。"
+                                        #language fr-FR  "NO_SUBMIT_IF check fail."
+ #string ADJUST_HELP_PAGE_DOWN          #language en-US  "More (D/d)"
++                                      #language zh-Hans  "下一页（D）"
+                                        #language fr-FR  "More (D/d)"
+ #string ADJUST_HELP_PAGE_UP            #language en-US  "More (U/u)"
++                                      #language zh-Hans  "上一页（U）"
+                                        #language fr-FR  "More (U/u)"
+ #string PROMPT_FOR_PASSWORD            #language en-US  "Please type in your password"
++                                       #language zh-Hans  "请输入密码"
+                                        #language fr-FR  "S'il vous plaît tape votre mot de passe"
+ #string PROMPT_FOR_NEW_PASSWORD        #language en-US  "Please type in your new password"
++                                       #language zh-Hans  "请输入新密码"
+                                        #language fr-FR  "S'il vous plaît tape votre nouveau mot de passe"
+ #string CONFIRM_PASSWORD               #language en-US  "Please confirm your new password"
++                                       #language zh-Hans  "请再次输入新密码"
+                                        #language fr-FR  "S'il vous plaît confirmer votre nouveau mot de passe"
+ #string CONFIRM_ERROR                  #language en-US  "Passwords are not the same"
++                                       #language zh-Hans  "两次输入的密码不一致"
+                                        #language fr-FR  "Les mots de passe ne sont pas pareils"
+ #string PASSWORD_INVALID               #language en-US  "Incorrect password"
++                                       #language zh-Hans  "密码错误"
+                                        #language fr-FR  "Mauvais mot de passe"
+ #string PRESS_ENTER                    #language en-US  "Press ENTER to continue"
++                                       #language zh-Hans  "按回车继续"
+                                        #language fr-FR  "La presse ENTRE continuer"
+ #string PROMPT_FOR_DATA                #language en-US  "Please type in your data"
++                                       #language zh-Hans  "请输入数据"
+                                        #language fr-FR  "S'il vous plaît tape vos données"
+ #string EMPTY_STRING                   #language en-US  ""
++                                      #language zh-Hans  ""
+                                        #language fr-FR  ""
+ #string MINI_STRING                    #language en-US  "Please enter enough characters"
++                                      #language zh-Hans  "请输入足够的字符。"
+                                        #language fr-FR  "Veuillez écrire assez de caractères"
+ #string OPTION_MISMATCH                #language en-US  "Question value mismatch with Option value!"
++                                      #language zh-Hans  "当前值与选项不符。"
+                                        #language fr-FR  "Question valeur décalage avec l'option valeur!"
+ #string FORM_SUPPRESSED                #language en-US  "Form is suppressed. Nothing is displayed."
++                                       #language zh-Hans  "该表单被隐藏，无内容显示。"
+                                        #language fr-FR  "Form is suppressed. Nothing is displayed."
+ #string PROTOCOL_NOT_FOUND             #language en-US  "Convert string to device path fail. Can't goto the destination."
++                                      #language zh-Hans  "无法解析目标设备路径。"
+                                        #language fr-FR  "Convert string to device path fail. Can't goto the destination."
+ #string DISCARD_OR_JUMP                #language en-US  "Press D(d) to discard changes for this form, Press G(g) to go to this form"
++                                      #language zh-Hans  "按 D 放弃本页修改，按 G 返回该页。"
+                                        #language fr-FR  "Press D(d) to discard changes for this form, Press G(g) to go to this form"
+ #string DISCARD_OR_JUMP_DISCARD        #language en-US  "D (d)"
++                                      #language zh-Hans  "D (d)"
+                                        #language fr-FR  "D (d)"
+ #string DISCARD_OR_JUMP_JUMP           #language en-US  "G (g)"
++                                      #language zh-Hans  "G (g)"
+                                        #language fr-FR  "G (g)"
+ #string DISCARD_OR_CHECK               #language en-US  "Press D(d) to discard changes for this form, Press C(c) to check the error"
++                                      #language zh-Hans  "按 D 放弃本页修改，按 C 查看错误。"
+                                        #language fr-FR  "Press D(d) to discard changes for this form, Press C(c) to check the error"
+ #string DISCARD_OR_CHECK_CHECK         #language en-US  "C (c)"
++                                      #language zh-Hans  "C (c)"
+                                        #language fr-FR  "C (c)"
+ #string CONFIRM_DISCARD_MESSAGE        #language en-US  "Discard configuration changes"
++                                       #language zh-Hans  "放弃配置更改"
+                                        #language fr-FR  "Discard configuration changes"
+ #string CONFIRM_DEFAULT_MESSAGE        #language en-US  "Load default configuration"
++                                       #language zh-Hans  "载入默认配置"
+                                        #language fr-FR  "Load default configuration"
+ #string CONFIRM_DEFAULT_MESSAGE_2ND    #language en-US  "load default configuration"
++                                      #language zh-Hans  "载入默认设置"
+                                        #language fr-FR  "load default configuration"
+ #string CONFIRM_SUBMIT_MESSAGE         #language en-US  "Save configuration changes"
++                                       #language zh-Hans  "保存配置更改"
+                                        #language fr-FR  "Save configuration changes"
+ #string CONFIRM_SUBMIT_MESSAGE_2ND     #language en-US  "save configuration changes"
++                                      #language zh-Hans  "保存修改"
+                                        #language fr-FR  "save configuration changes"
+ #string CONFIRM_RESET_MESSAGE          #language en-US  "Reset"
++                                       #language zh-Hans  "重启"
+                                        #language fr-FR  "Reset"
+ #string CONFIRM_RESET_MESSAGE_2ND      #language en-US  "reset"
++                                      #language zh-Hans  "复位"
+                                        #language fr-FR  "reset"
+ #string CONFIRM_EXIT_MESSAGE           #language en-US  "Exit"
++                                       #language zh-Hans  "退出"
+                                        #language fr-FR  "Exit"
+ #string CONFIRM_EXIT_MESSAGE_2ND       #language en-US  "exit"
++                                      #language zh-Hans  "退出"
+                                        #language fr-FR  "exit"
+ #string CONFIRM_OPTION                 #language en-US  "Press 'Y' to confirm, 'N'/'ESC' to ignore."
++                                       #language zh-Hans  "按 'Y' 确认，'N'/'ESC' 忽略。"
+                                        #language fr-FR  "Press 'Y' to confirm, 'N'/'ESC' to ignore."
+ #string CONFIRM_OPTION_YES             #language en-US  "Y (y)"
++                                      #language zh-Hans  "Y (y)"
+                                        #language fr-FR  "Y (y)"
+ #string CONFIRM_OPTION_NO              #language en-US  "N (n)"
++                                      #language zh-Hans  "N (n)"
+                                        #language fr-FR  "N (n)"
+ #string CONFIRM_OPTION_OK              #language en-US  "O (o)"
++                                      #language zh-Hans  "O (o)"
+                                        #language fr-FR  "O (o)"
+ #string CONFIRM_OPTION_CANCEL          #language en-US  "C (c)"
++                                      #language zh-Hans  "C (c)"
+                                        #language fr-FR  "C (c)"
+ #string CONFIRM_OPTION_CONNECT         #language en-US  " and "
++                                      #language zh-Hans  "并"
+                                        #language fr-FR  " and "
+ #string CONFIRM_OPTION_END             #language en-US  "?"
++                                      #language zh-Hans  "？"
+                                        #language fr-FR  "?"
+ #string RECONNECT_FAILED               #language en-US  "Reconnect the controller failed!"
++                                       #language zh-Hans  "控制器重连失败！"
+                                        #language fr-FR  "Reconnect the controller failed!"
+ #string RECONNECT_CONFIRM_CHANGES      #language en-US  "Reconnect is required, confirm the changes then exit and reconnect"
++                                      #language zh-Hans  "需要重新连接设备，请确认修改后退出并重新连接。"
+                                        #language fr-FR  "Reconnect is required, confirm the changes then exit and reconnect"
+ #string RECONNECT_CHANGES_OPTIONS      #language en-US  "Press 'Y' to save, 'N' to discard"
++                                      #language zh-Hans  "Y 保存，N 放弃"
+                                        #language fr-FR  "Press 'Y' to save, 'N' to discard"
+ #string RECONNECT_REQUIRED             #language en-US  "Reconnect is required, exit and reconnect"
++                                       #language zh-Hans  "需要重新连接，退出后重连"
+                                        #language fr-FR  "Reconnect is required, exit and reconnect"
+ #string GET_TIME_FAIL                  #language en-US  " Get date/time fail, display ??."
++                                      #language zh-Hans  "读取日期或时间失败。"
+                                        #language fr-FR  " Get data/time fail, display ??."
+ #string PASSWORD_NOT_SUPPORTED         #language en-US  "Unsupported! Because no interactieve flag or no ConfigAccess protocol!"
++                                      #language zh-Hans  "当前表单不支持密码输入。"
+                                        #language fr-FR  "Unsupported! Because no interactieve flag or no ConfigAccess protocol!"
+ #string OK_SELECTABLE_OPTION           #language en-US  "[ Ok ]"
++                                       #language zh-Hans  "[ 确定 ]"
+                                        #language fr-FR  "[ Ok ]"
+ #string CANCEL_SELECTABLE_OPTION       #language en-US  "[Cancel]"
++                                       #language zh-Hans  "[ 取消 ]"
+                                        #language fr-FR  "[Cancel]"
+ #string YES_SELECTABLE_OPTION          #language en-US  "[ Yes ]"
++                                       #language zh-Hans  "[ 是 ]"
+                                        #language fr-FR  "[ Yes ]"
+ #string NO_SELECTABLE_OPTION           #language en-US  "[ No ]"
++                                       #language zh-Hans  "[ 否 ]"
+                                        #language fr-FR  "[ No ]"
+ #string ERROR_POPUP_STRING             #language en-US  "ERROR"
++                                       #language zh-Hans  "错误"
+                                        #language fr-FR  "ERROR"
+ #string WARNING_POPUP_STRING           #language en-US  "WARNING"
++                                       #language zh-Hans  "警告"
+                                        #language fr-FR  "WARNING"
+ #string INFO_POPUP_STRING              #language en-US  "INFO"
++                                       #language zh-Hans  "信息"
+                                        #language fr-FR  "INFO"
++

@@ -15,11 +15,14 @@
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
+#include <Library/DevicePathLib.h>
 #include <Library/HiiLib.h>
 #include <Library/IoLib.h>
 #include <Library/Loongson2K1000.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PrintLib.h>
+#include <Guid/GlobalVariable.h>
+#include <Library/UefiBootManagerLib.h>
 #include <Library/UefiHiiServicesLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
@@ -31,6 +34,8 @@
 #include "OverclockStorage.h"
 
 #define CPU_PLL_BASE            0x1fe00480
+#define OC_BOOT_ATTRIBUTES      (EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS)
+#define OC_DEFAULT_ATTRIBUTES   (OC_BOOT_ATTRIBUTES | EFI_VARIABLE_RUNTIME_ACCESS)
 
 #define PLL_L1_ENA              (1ULL << 2)
 #define PLL_L1_LOCKED           (1ULL << 16)
@@ -49,6 +54,8 @@ STATIC struct {
 };
 
 STATIC LOONGSON_OC_CONFIG               mOcConfig;
+STATIC UINT8                            mStartupSelection;
+STATIC UINT32                           mOcAttributes = OC_DEFAULT_ATTRIBUTES;
 STATIC EFI_HII_CONFIG_ACCESS_PROTOCOL   mConfigAccess;
 STATIC EFI_HII_HANDLE                   mHiiHandle;
 STATIC EFI_HANDLE                       mDriverHandle;
@@ -111,9 +118,14 @@ OcConfigLoad (
 {
   UINTN      Size;
   EFI_STATUS Status;
+  UINT32     Attributes;
 
-  Size   = sizeof (mOcConfig);
-  Status = gRT->GetVariable ((CHAR16 *)LOONGSON_OC_VAR_NAME, (EFI_GUID *)&mOcVarGuid, NULL, &Size, &mOcConfig);
+  Attributes = 0;
+  Size       = sizeof (mOcConfig);
+  Status     = gRT->GetVariable ((CHAR16 *)LOONGSON_OC_VAR_NAME, (EFI_GUID *)&mOcVarGuid, &Attributes, &Size, &mOcConfig);
+  // Old native forms used NV|BS, while the graphical setup used NV|BS|RT.
+  // UEFI requires writes to a live variable to preserve its attributes.
+  mOcAttributes = (Attributes == OC_BOOT_ATTRIBUTES) ? OC_BOOT_ATTRIBUTES : OC_DEFAULT_ATTRIBUTES;
   if (EFI_ERROR (Status) || (Size != sizeof (mOcConfig)) || (mOcConfig.CpuFreq > OC_CPU_1200)) {
     mOcConfig.CpuFreq = OC_CPU_DEFAULT;
     return FALSE;
@@ -196,6 +208,7 @@ OcExtractConfig (
     ConfigRequest = (EFI_STRING)Request;
   }
 
+  OcConfigLoad ();
   Status = gHiiConfigRouting->BlockToConfig (
                                 gHiiConfigRouting,
                                 ConfigRequest,
@@ -230,6 +243,7 @@ OcRouteConfig (
 {
   EFI_STATUS  Status;
   UINTN       BufferSize;
+  LOONGSON_OC_CONFIG Candidate;
 
   if ((Configuration == NULL) || (Progress == NULL)) {
     return EFI_INVALID_PARAMETER;
@@ -240,11 +254,12 @@ OcRouteConfig (
     return EFI_NOT_FOUND;
   }
 
-  BufferSize = sizeof (mOcConfig);
+  Candidate  = mOcConfig;
+  BufferSize = sizeof (Candidate);
   Status     = gHiiConfigRouting->ConfigToBlock (
                                     gHiiConfigRouting,
                                     (EFI_STRING)Configuration,
-                                    (VOID *)&mOcConfig,
+                                    (VOID *)&Candidate,
                                     &BufferSize,
                                     Progress
                                     );
@@ -252,18 +267,21 @@ OcRouteConfig (
     return Status;
   }
 
-  if (mOcConfig.CpuFreq > OC_CPU_1200) {
-    mOcConfig.CpuFreq = OC_CPU_DEFAULT;
+  if (Candidate.CpuFreq > OC_CPU_1200) {
+    return EFI_INVALID_PARAMETER;
   }
 
-  return gRT->SetVariable (
+  Status = gRT->SetVariable (
                 (CHAR16 *)LOONGSON_OC_VAR_NAME,
                 (EFI_GUID *)&mOcVarGuid,
-                EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
-                EFI_VARIABLE_RUNTIME_ACCESS,
-                sizeof (mOcConfig),
-                &mOcConfig
+                mOcAttributes,
+                sizeof (Candidate),
+                &Candidate
                 );
+  if (!EFI_ERROR (Status)) {
+    mOcConfig = Candidate;
+  }
+  return Status;
 }
 
 STATIC
@@ -304,10 +322,53 @@ OnReadyToBoot (
   IN VOID       *Context
   )
 {
-  //
-  // Apply the programmed clock at every boot before the OS starts.
-  //
-  if (OcConfigLoad ()) {
+  UINT16                        Current;
+  UINTN                         Size;
+  CHAR16                        Name[sizeof ("BootFFFF")];
+  EFI_BOOT_MANAGER_LOAD_OPTION  Option;
+  EFI_DEVICE_PATH_PROTOCOL      *Node;
+  BOOLEAN                       ExternalBoot;
+  EFI_STATUS                    Status;
+
+  // An option saved in this setup session takes effect after reset. An
+  // unchanged default already matches SEC and needs no second PLL switch.
+  if (mStartupSelection == OC_CPU_DEFAULT) {
+    gBS->CloseEvent (Event);
+    return;
+  }
+
+  Size   = sizeof (Current);
+  Status = gRT->GetVariable (L"BootCurrent", &gEfiGlobalVariableGuid, NULL, &Size, &Current);
+  if (EFI_ERROR (Status) || (Size != sizeof (Current))) {
+    return;
+  }
+
+  UnicodeSPrint (Name, sizeof (Name), L"Boot%04x", Current);
+  Status = EfiBootManagerVariableToLoadOption (Name, &Option);
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+
+  // Leave F3 setup and the built-in recovery Shell at the SEC clock.
+  // BDS registers the latter as CATEGORY_BOOT for diskless fallback.
+  ExternalBoot = (Option.Attributes & LOAD_OPTION_CATEGORY) == LOAD_OPTION_CATEGORY_BOOT;
+  for (Node = Option.FilePath; !IsDevicePathEnd (Node); Node = NextDevicePathNode (Node)) {
+    if ((DevicePathType (Node) == MEDIA_DEVICE_PATH) &&
+        ((DevicePathSubType (Node) == MEDIA_PIWG_FW_FILE_DP) ||
+         (DevicePathSubType (Node) == MEDIA_PIWG_FW_VOL_DP))) {
+      ExternalBoot = FALSE;
+      break;
+    }
+  }
+
+  EfiBootManagerFreeLoadOption (&Option);
+  if (!ExternalBoot) {
+    DEBUG ((DEBUG_INFO, "%a: Boot%04x keeps the recovery clock\n", __func__, Current));
+    return;
+  }
+
+  gBS->CloseEvent (Event);
+  if (OcConfigLoad () && (mOcConfig.CpuFreq == mStartupSelection)) {
     ApplyCpuPll (OcFreqMhz ());
   }
 }
@@ -322,6 +383,7 @@ LoongsonOverclockDxeEntryPoint (
   EFI_STATUS  Status;
 
   OcConfigLoad ();
+  mStartupSelection = mOcConfig.CpuFreq;
 
   mConfigAccess.ExtractConfig = OcExtractConfig;
   mConfigAccess.RouteConfig   = OcRouteConfig;

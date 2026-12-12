@@ -5,9 +5,11 @@ port=$(cd "$(dirname "$0")/.." && pwd)
 edk=$(cd "${1:?usage: prepare-edk2.sh EDK2_DIRECTORY}" && pwd)
 pkg=Platform/Loongson/Loongson2K1000Pkg
 test -f "$edk/edksetup.sh"
-mkdir -p "$edk/$pkg" "$edk/LvglPkg"
+git -C "$port" submodule update --init --depth 1 -- ModernSetupPkg
+git -C "$port/ModernSetupPkg" submodule update --init --depth 1 -- External/lvgl
+PYTHONDONTWRITEBYTECODE=1 python3 "$port/tools/prepare_modern_setup.py" "$edk"
+mkdir -p "$edk/$pkg"
 cp -a "$port/$pkg/." "$edk/$pkg/"
-cp -a "$port/LvglPkg/." "$edk/LvglPkg/"
 cp "$port/assets/logo.bmp" "$edk/MdeModulePkg/Logo/Logo.bmp"
 cp -a "$port/assets/hii-zh/." "$edk/"
 

@@ -16,7 +16,7 @@
 
 ## 在 Linux 构建机上复现
 
-使用独立的 EDK II 检出、Python 3、GCC/G++、GNU make、GNU cpp、uuid 开发头文件、iasl、nasm 及 dtc。以下命令从本仓库根目录开始，龙芯 GCC 14.2 / binutils 2.43 的 `bin` 目录应位于 `PATH`。[龙芯工具链](https://github.com/loongson/build-tools/releases/tag/2024.08.08)
+使用独立的 EDK II 检出、Python 3、GCC/G++、GNU make、GNU cpp、uuid 开发头文件、iasl、nasm、dtc、patch、Pillow 和 Noto Sans CJK。Ubuntu 上图形资源依赖为 `python3-pil fonts-noto-cjk`。以下命令从本仓库根目录开始，龙芯 GCC 14.2 / binutils 2.43 的 `bin` 目录应位于 `PATH`。[龙芯工具链](https://github.com/loongson/build-tools/releases/tag/2024.08.08)
 
 ```bash
 port=$PWD
@@ -74,11 +74,17 @@ LS2K_QEMU="$LS2K_QEMU" os/buildroot/run.sh "$board" "$HOME/ls2k-os/ls2k-buildroo
 
 ## 中文 BIOS 设置
 
-开机倒计时时按 **F3** 进入 LVGL 图形设置，方向键选择、回车确认、Esc 返回。F2 或 Esc 可进入 EDK II 的传统设置入口。首页从 UEFI 查询可用内存、在线核心、当前显示模式和启动项，启动设置页可选择下次启动项。向 `run.sh` 提供 `VNC_DISPLAY=127.0.0.1:1` 可在构建机回环地址开启 VNC，并接入模拟 USB 键盘和指针设备。
+开机倒计时时按 **F3**。全功能固件使用 ModernSetupPkg 1.2.0 的 LVGL 界面，保留原有的 F3 启动项。方向键切换分类，回车进入所选页面，Esc 返回。首页从固件设备树、内存映射和 GOP 读取板名、CPU、内存和分辨率。教育派 GOP 提供 1024×768，HDMI 发射器优先从 I²C0 探测。[上游项目](https://github.com/MarsDoge/ModernSetupPkg)
 
-![教育派板级模拟器中的中文 BIOS 设置](docs/img/ls2k-setup-system.png)
+| 页面 | 可执行的操作 |
+|---|---|
+| 启动 | 选择真实的 Boot####，按 N 设置一次性启动，C 清除，+ / - 调整默认顺序，回车启动。启动维护还提供文件启动、驱动和控制台设置。 |
+| 高级 → 平台 | 进入教育派主频表单，查看 DDR3 训练目标、板上供电和早期串口。F10 保存前显示旧值和新值。 |
+| 主页与高级分类 | 查看系统和设备清单、固件服务、诊断和配置目录。硬件未提供的遥测保留为未知。 |
 
-首页与主频页都由板级固件在龙芯模拟器上绘制。[主频页实测截图](docs/img/ls2k-setup-clock.png) · [LvglPkg 上游](https://github.com/YangGangUEFI/LvglPkg)
+![教育派模型中的设置首页](docs/img/modern-setup-home.png)
+
+[实际启动顺序](docs/img/modern-setup-boot.png) · [主频保存审阅](docs/img/modern-setup-review.png) · [本次移植和模拟验证](docs/MODERN-SETUP.md)
 
 九月的串口、供电和镜像记录保留作历史线索。各版本的验证级别以本次复核记录为准。[历史时间线](docs/BRINGUP.md) · [旧版交接](docs/HANDOVER.md)
 
