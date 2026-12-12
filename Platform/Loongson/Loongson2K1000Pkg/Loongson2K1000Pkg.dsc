@@ -45,8 +45,10 @@
   GCC:*_*_*_CC_FLAGS = -D DISABLE_NEW_DEPRECATED_INTERFACES -DLOONGSON_KEEP_GOP_MODE
 
   #
-  # Board DDR3 timing and geometry used by the register-only PMON sequence.
-  GCC:*_*_*_PP_FLAGS = -D DDR_S1=0xc0a18404 -D DDR_PARAM_018=0x3030303016100000 -D DDR_PARAM_140=0x00030000010f01ff -D LS2K_STR
+  # Education Pi cold-start trace: four byte lanes, MC[0x1f2]=5, tRFC=0x4a.
+  # LSMC_2 copies all 110 entries through 0x368, including refresh control at 0x340.
+  # Use the UDIMM table's tRFC and reset polarity. This SEC has no S3 resume path.
+  GCC:*_*_*_PP_FLAGS = -D DDR_S1=0xc0a18404 -D DDR_PARAM_018=0x3030303016100000 -D DDR_PARAM_140=0x00030000010f01ff -D LSMC_2 -D CONFIG_DDR_32BIT -D NO_AUTO_TRFC -D DDR_RESET_REVERT
 
 [BuildOptions.LOONGARCH64.EDKII.SEC]
   *_*_*_CC_FLAGS                 =
@@ -540,6 +542,9 @@
   MdeModulePkg/Logo/LogoDxe.inf
 
   MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
+!ifdef LS2K_DDR_TEST
+  Platform/Loongson/Loongson2K1000Pkg/Tests/DdrCheck/DdrCheck.inf
+!endif
 !ifdef LS2K_GOP_TEST
   Platform/Loongson/Loongson2K1000Pkg/Tests/GopCheck/GopCheck.inf
 !endif

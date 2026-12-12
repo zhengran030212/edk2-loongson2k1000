@@ -868,6 +868,16 @@ x8:
     st.d      $a2, $t8, ADDR_INFO_CS_2_ADDR
     st.d      $a2, $t8, ADDR_INFO_CS_3_ADDR
 
+#ifdef CONFIG_DDR_32BIT
+    // This board only populates CS0. The reference cold boot clears WIN2/3.
+    st.d    $zero, $t8, 0x240
+    st.d    $zero, $t8, 0x248
+    dbar    0
+    ld.bu   $a0, $t8, 0x1f2
+    li.w    $a1, 5
+    bne     $a0, $a1, DdrWidthMismatch
+#endif
+
 #ifdef DEBUG_DDR_PARAM   //debug
 //input once, change all byte lanes parameters.
     /* store the $ra */

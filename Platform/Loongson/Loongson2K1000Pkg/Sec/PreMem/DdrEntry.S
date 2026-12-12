@@ -81,72 +81,79 @@ ASM_PFX(DdrEntryAsm):
 	nop
 	MM_PRINTSTR("\r\n")
 
-/* test memory */
-    li.d      $t0, 0x9000000000000000
-    li.d     $a0, 0x5555555555555555
-    st.d      $a0, $t0, 0x0
-    li.d     $a0, 0xaaaaaaaaaaaaaaaa
-    st.d      $a0, $t0, 0x8
-    li.d     $a0, 0x3333333333333333
-    st.d      $a0, $t0, 0x10
-    li.d     $a0, 0xcccccccccccccccc
-    st.d      $a0, $t0, 0x18
-    li.d     $a0, 0x7777777777777777
-    st.d      $a0, $t0, 0x20
-    li.d     $a0, 0x8888888888888888
-    st.d      $a0, $t0, 0x28
-    li.d     $a0, 0x1111111111111111
-    st.d      $a0, $t0, 0x30
-    li.d     $a0, 0xeeeeeeeeeeeeeeee
-    st.d      $a0, $t0, 0x38
-
-
-	MM_PRINTSTR("The uncache data is:\r\n")
-	li.d     $t1, 8
-	li.d     $t5, PHYS_TO_UNCACHED(0x00000000)
-1:
-	ld.d      $t6, $t5, 0x0
-	or    $a0, $t5, $zero
-	andi     $a0, $a0, 0xfff
-	bl     mm_hexserial
-	nop
-	MM_PRINTSTR(":  ")
-	srli.d    $a0, $t6, 32
-	bl     mm_hexserial
-	nop
-	or    $a0, $t6, $zero
-	bl     mm_hexserial
-	nop
-	MM_PRINTSTR("\r\n")
-
-	addi.d  $t1, $t1, -1
-	addi.d  $t5, $t5, 8
-	bnez    $t1, 1b
-	nop
-
-	MM_PRINTSTR("The cached  data is:\r\n")
-	li.d     $t1, 8
-	li.d     $t5, 0x9000000000000000
-1:
-	ld.d      $t6, $t5, 0x0
-	or    $a0, $t5, $zero
-	andi     $a0, $a0, 0xfff
-	bl     mm_hexserial
-	nop
-	MM_PRINTSTR(":  ")
-	srli.d    $a0, $t6, 32
-	bl     mm_hexserial
-	nop
-	or    $a0, $t6, $zero
-	bl     mm_hexserial
-	nop
-	MM_PRINTSTR("\r\n")
-
-	addi.d  $t1, $t1, -1
-	addi.d  $t5, $t5, 8
-	bnez    $t1, 1b
-	nop
-##########################################
+/* Cold boot, before the first stack or DMA user. Store a distinct tag at
+ * each uncached address before reading any of them. A shorted address bit
+ * must not be hidden by a write/read of one word at a time or by L2.
+ * Repeat with inverted data so every DQ line is exercised in both states. */
+    li.d    $t0, PHYS_TO_UNCACHED(0)
+    li.d    $t1, 0x55aa33cc55aa33cc
+    li.w    $t2, 2
+    la.pcrel $t3, .LprobeEnd
+.LprobePass:
+    la.pcrel $t4, .LprobeAddresses
+.LprobeWrite:
+    ld.wu   $t5, $t4, 0
+    xor     $t6, $t5, $t1
+    or      $t5, $t5, $t0
+    st.d    $t6, $t5, 0
+    addi.d  $t4, $t4, 4
+    bltu    $t4, $t3, .LprobeWrite
+    dbar    0
+    la.pcrel $t4, .LprobeAddresses
+DdrProbeRead:
+    ld.wu   $t5, $t4, 0
+    xor     $t6, $t5, $t1
+    or      $t5, $t5, $t0
+    ld.d    $t7, $t5, 0
+    bne     $t7, $t6, DdrProbeFailed
+    addi.d  $t4, $t4, 4
+    bltu    $t4, $t3, DdrProbeRead
+    nor     $t1, $t1, $zero
+    addi.w  $t2, $t2, -1
+    bnez    $t2, .LprobePass
+    dbar    0
+    la.pcrel $a0, .LprobePassed
+    bl      stringserial
+    b       .LprobeDone
+DdrProbeFailed:
+    la.pcrel $a0, .LprobeAddress
+    bl      stringserial
+    move    $a0, $t5
+    bl      hexserial
+    la.pcrel $a0, .LprobeExpected
+    bl      stringserial
+    move    $a0, $t6
+    bl      hexserial64
+    la.pcrel $a0, .LprobeActual
+    bl      stringserial
+    move    $a0, $t7
+    bl      hexserial64
+    la.pcrel $a0, .LddrNewline
+    bl      stringserial
+    b       PreMemHalt
+.section .rodata
+.balign 4
+.LprobeAddresses:
+    .long 0x00030000
+    // Toggle bits 3..27 in low memory. Bits 28..30 use the high window.
+    .set probe_bit, 3
+    .rept 25
+    .long 0x00030000 ^ (1 << probe_bit)
+    .set probe_bit, probe_bit + 1
+    .endr
+    .long 0x90030000, 0xa0030000, 0xc0030000
+    .long 0x90000000, 0xfffffff8
+.LprobeEnd:
+.LprobePassed:
+    .asciz "LS2K1000LA SEC: DDR low/high readback OK\r\n"
+.LprobeAddress:
+    .asciz "LS2K1000LA SEC: DDR readback failed @ "
+.LprobeExpected:
+    .asciz " expected "
+.LprobeActual:
+    .asciz " got "
+.text
+.LprobeDone:
 #ifdef  DEBUG_DDR
 	MM_PRINTSTR("\r\nDo test?(0xf: skip): ")
 	bl     inputaddress
@@ -215,10 +222,6 @@ ASM_PFX(DdrEntryAsm):
 #include "ddr_dir/Test_Mem.S"
 #endif
 back_start:
-	/* $s2 (= msize) 就是返回值：ddr_dir/loongson3_ddr2_config.S:1102 做
-	   `or msize, msize, $t5` 并打印 "msize = 0x…"，Start.S 里
-	   `bl DdrEntryAsm` 处也明写 "leaves memory size in $s2" 后把它作为
-	   BOOTLOG_SEC_DDR_DONE 的参数；这里把保存的旧值恢复回去等于把这个
-	   结果丢掉（PMON 的 ddr_entry.S 的 back_start 没有这一步恢复）。 */
+	/* msize in s2 is the configured size in 512 MiB units. */
 	csrrd	$ra, 0x30
 	jr	$ra

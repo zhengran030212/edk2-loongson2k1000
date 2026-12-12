@@ -22,6 +22,8 @@ from check_board_image import check as check_board_image
 # Pin the entire reset window. A new DXE payload can then run at a verified
 # handoff after the image validator has checked both firmware volumes.
 RESET_CHECKPOINTS = {
+    "dad78cbc0cd8d782af432e4014ceb0ce1771cc1b66833d95326eeeba2a3d6691": 0x900000001C002128,
+    "8eb2e467753627246acd1e794c80175633a94382ff44d71757ccfa5367d359f3": 0x900000001C002128,
     "a12c91d3273790fc4d267ad95e72f325ac7ed6b22aae75cc1e207b814e1e0b09": DDR_CALL,
     "86377429feb9f758bbbe9cbb39095a6eac9b3b7cd3d0fc28433b14cdf986baee": 0x900000001C002128,
 }

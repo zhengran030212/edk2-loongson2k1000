@@ -18,9 +18,9 @@ import time
 def command(args, work):
     cmd = [args.qemu, "-M", args.machine, "-m", "2048", "-smp", "2",
            "-display", "none", "-monitor", "none", "-serial", "unix:uart.sock", "-net", "none"]
-    if args.linux_disk:
+    if args.linux_disk or args.ddr_disk:
         disk = work / "os.img"
-        disk.symlink_to(args.linux_disk.resolve(strict=True))
+        disk.symlink_to((args.linux_disk or args.ddr_disk).resolve(strict=True))
         device = ("virtio-blk-pci,drive=os" if args.machine == "virt" else
                   "usb-storage,drive=os,bus=usb-bus.2")
         cmd += ["-drive", "if=none,id=os,format=raw,file=os.img,snapshot=on", "-device", device]
@@ -89,6 +89,21 @@ def boot(args, work, log, line, expected):
                         log.flush()
                         window = (window + data)[-16384:]
                         plain = escape.sub(b"", window)
+                        if args.ddr_disk:
+                            if b"DDRTEST FAIL" in plain or b"Shell>" in plain:
+                                raise RuntimeError("EFI memory diagnostic failed")
+                            result = re.search(rb"DDRTEST PASS (\d+) MiB, two passes, status=Success\r?\n", plain)
+                            if result:
+                                size = re.search(rb"DDRTEST allocated low=(\d+) MiB high=(\d+) MiB", plain)
+                                if not size or not (128 <= int(size[1]) <= 208 and int(size[2]) == 1792):
+                                    raise RuntimeError("insufficient low/high memory coverage")
+                                seeds = re.findall(rb"DDRTEST verified seed=([0-9A-Fa-f]{16})", plain)
+                                if int(result[1]) != int(size[1]) + int(size[2]) or [
+                                    int(seed, 16) for seed in seeds
+                                ] != [0x55AA33CC0FF0A55A, 0xAA55CC33F00F5AA5]:
+                                    raise RuntimeError("incomplete memory sweeps")
+                                return
+                            continue
                         if sent and response.search(plain):
                             return
                         if args.linux_disk:
@@ -125,6 +140,9 @@ def boot(args, work, log, line, expected):
 
 def smoke(args, work, log):
     marker = ("LS2K_" + secrets.token_hex(8)).encode()
+    if args.ddr_disk:
+        boot(args, work, log, None, None)
+        return
     if args.linux_disk:
         checks = [
             b'. /etc/os-release', b'[ "$ID" = buildroot ]', b'[ "$(uname -m)" = loongarch64 ]',
@@ -166,6 +184,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--linux-disk", type=Path, metavar="ESP_DISK",
                       help="boot an EFI disk, log into Buildroot and check Linux, EFI and the board model")
+    mode.add_argument("--ddr-disk", type=Path, metavar="ESP_DISK",
+                      help="boot the DdrCheck EFI diagnostic and verify both memory ranges")
     mode.add_argument("--check-nvram", action="store_true",
                         help="cold boot the full ls2k image twice and verify a persistent variable")
     args = parser.parse_args()
@@ -173,7 +193,7 @@ def main():
         parser.error("--timeout must be positive")
     if args.log and any(args.log.resolve() == src.resolve() for src in
                         (args.firmware, args.vars or args.firmware.with_name("QEMU_VARS.fd"),
-                         args.linux_disk or args.firmware)):
+                         args.linux_disk or args.ddr_disk or args.firmware)):
         parser.error("choose a serial log separate from the input images")
     try:
         if args.check_nvram and (args.machine != "ls2k" or args.firmware.stat().st_size != 0x360000):
@@ -188,7 +208,9 @@ def main():
                 smoke(args, Path(work), sys.stdout.buffer)
     except (OSError, RuntimeError, ValueError) as exc:
         parser.exit(1, f"{args.machine}: {exc}\n")
-    if args.linux_disk:
+    if args.ddr_disk:
+        print(f"{args.machine}: EFI memory diagnostic verified low and high pages twice")
+    elif args.linux_disk:
         print(f"{args.machine}: entered Buildroot and verified LoongArch64 Linux under EFI")
     else:
         print(f"{args.machine}: EFI shell executed the serial command")

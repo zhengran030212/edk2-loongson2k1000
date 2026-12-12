@@ -63,8 +63,10 @@ def prepare(port, edk):
         for source in sorted((target / "Application/ModernSetupApp").glob("*.c")):
             command.extend(["--source", source])
         command.extend(["--source", target / "Library/ModernUiCustomizedDisplayLib/CustomizedDisplayLibInternal.c"])
+        command.extend(["--source", target / "Library/ModernUiStringLib/ModernUiStringLib.c"])
         uni_sources = sorted((port / "assets/hii-zh").rglob("*.uni"))
         uni_sources += [board / "OverclockStrings.uni", target / "Library/ModernUiCustomizedDisplayLib/CustomizedDisplayLib.uni"]
+        uni_sources.append(target / "Universal/ModernDisplayEngineDxe/FormDisplayStr.uni")
         for source in uni_sources:
             raw = source.read_bytes()
             encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"

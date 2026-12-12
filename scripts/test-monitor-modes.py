@@ -291,6 +291,78 @@ def capture_setup(
     }
 
 
+def capture_pages(control, io, trace, proc, work, output, w, h, pitch, pipe):
+    """Drive the setup pages by USB keyboard and capture complete guest surfaces."""
+    from PIL import Image
+
+    def send(command):
+        i2c.qmp(control, "human-monitor-command", **{"command-line": command})
+
+    pages = {}
+    # Use the board's own stride: on some monitors the final scanline has padding.
+    def capture(name, keys, delay=0.68):
+        for key in keys.split():
+            send("sendkey " + key)
+            time.sleep(0.6)
+        time.sleep(delay)
+        if proc.poll() is not None or b"ASSERT [" in trace.read_bytes():
+            raise RuntimeError(f"guest stopped while displaying {name}")
+        i2c.qmp(control, "stop")
+        fb = i2c.qtest(io, f"readl {pipe + 0x20:#x}")
+        raw = work / "screen.raw"
+        raw.unlink(missing_ok=True)
+        send(f'pmemsave {fb:#x} {pitch * h:#x} "{raw}"')
+        surface = raw.read_bytes()
+        if len(surface) != pitch * h:
+            raise ValueError("truncated display surface")
+        picture = Image.frombytes("RGB", (w, h), surface, "raw", "BGRX", pitch, 1)
+        # Ignore the header clock and the hint strip when detecting stuck pages.
+        body = picture.crop((0, 48, w, h - 36)).tobytes()
+        digest = hashlib.sha256(body).hexdigest()
+        if digest in pages.values() or len(set(body)) < 10:
+            raise ValueError(f"duplicate or blank {name} page")
+        picture.save(output / (name + ".png"))
+        pages[name] = digest
+        i2c.qmp(control, "cont")
+
+    i2c.qmp(control, "cont")
+    capture("overview", "")
+    capture("system", "up")
+    capture("shortcuts", "down ret right")
+    capture("firmware", "down left ret")
+    capture("power", "left ret right ret")
+    capture("performance", "left ret right ret")
+    capture("platform", "left right")
+    capture("catalog", "down ret")
+    capture("catalog-list", "ret")
+    capture("catalog-help", "ret")
+    capture("quick", "esc esc esc down")
+    capture("diagnostics", "down")
+    capture("devices", "up up up ret up")
+    capture("clock", "down ret", 4.0)
+    capture("clock-options", "ret", 1.6)
+    capture("clock-edit", "up ret", 1.5)
+    capture("save-prompt", "f10", 1.2)
+    capture("save-review", "y", 2.3)
+    capture("save-confirm", "tab")
+    # Save into the temporary SPI copy, then return to the app.
+    send("sendkey ret")
+    time.sleep(1.4)
+    send("sendkey esc")
+    time.sleep(1.5)
+    capture("boot", "left right ret down")
+    capture("boot-next", "n")
+    capture("security", "c left right")
+    capture("exit", "right")
+    capture("languages", "ret up ret")
+    capture("preferences", "esc esc left left left up")
+    capture("preferences-last", "ret up")
+    capture("theme", "down ret")
+    capture("profile-edit", "esc down down down ret")
+    capture("maintenance", "esc esc right ret down down ret", 4.0)
+    return pages
+
+
 def run(args):
     output = args.output
     output.mkdir(parents=True, exist_ok=False)
@@ -340,10 +412,10 @@ def run(args):
             "-drive",
             "if=pflash,format=raw,file=spi",
         ]
-        if args.probe_media:
+        if args.probe_media or args.setup_media:
             cmd += [
                 "-drive",
-                f"if=none,format=raw,readonly=on,id=probe,file={args.probe_media}",
+                f"if=none,format=raw,readonly=on,id=probe,file={args.probe_media or args.setup_media}",
                 "-device",
                 "usb-storage,drive=probe,bus=usb-bus.2",
             ]
@@ -468,6 +540,11 @@ def run(args):
                 control, io, trace, proc, work, output, w, h, pitch, pipe, expected_dc
             )
             phase = "F3"
+            if args.setup_media:
+                capture_result["pages"] = capture_pages(
+                    control, io, trace, proc, work, output, w, h, pitch, pipe
+                )
+                phase = "setup pages"
         result = {
             "firmware_sha256": hashlib.sha256(image).hexdigest(),
             "case": case,
@@ -511,7 +588,13 @@ if __name__ == "__main__":
         ),
         required=True,
     )
-    parser.add_argument(
+    media = parser.add_mutually_exclusive_group()
+    media.add_argument(
+        "--setup-media",
+        type=lambda v: Path(v).resolve(),
+        help="attach the Buildroot USB disk and capture the Chinese setup pages",
+    )
+    media.add_argument(
         "--probe-media",
         type=lambda v: Path(v).resolve(),
         help="FAT USB disk with GopCheck as the removable-media application",

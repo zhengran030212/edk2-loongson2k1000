@@ -6,7 +6,7 @@
 
     0x00000000 - 0x00200000  firmware reserve (SEC temp RAM, DTB)
     0x00200000 - 0x0F000000  DDR low window
-    0x0F00000 - 0x90000000   MMIO (sysconf, flash, PCIe, devices)
+    0x0F000000 - 0x90000000  reserved, devices and low DDR alias
     0x90000000 - 0x100000000 DDR high window
 
   SPDX-License-Identifier: BSD-2-Clause-Patent

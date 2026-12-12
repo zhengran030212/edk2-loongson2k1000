@@ -1,0 +1,23 @@
+## @file
+#  USB-booted memory diagnostic for the Education Pi.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+[Defines]
+  INF_VERSION = 1.29
+  BASE_NAME = DdrCheck
+  FILE_GUID = af2cfc49-2cea-46f9-9a1c-3ae5cb86fa40
+  MODULE_TYPE = UEFI_APPLICATION
+  ENTRY_POINT = UefiMain
+
+[Sources]
+  DdrCheck.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  PrintLib
+  SerialPortLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib

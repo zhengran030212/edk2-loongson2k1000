@@ -210,9 +210,7 @@ lvl_mode_set01:
 
 /* 4. check whether to start leveling */
 lvl_ready_sampling:
-	ld.b      $a0, $t8, 0x185
-	beqz    $a0, lvl_ready_sampling
-	nop
+	bl	WaitDdrLevelReady
 
 	MM_PRINTSTR("\r\nwrite leveling ready\r\n")
 
@@ -236,9 +234,7 @@ lvl_req_set0:
 #endif
 
 lvl_done_sampling0:
-	ld.b	$a0, $t8, 0x186
-	beqz	$a0, lvl_done_sampling0
-	nop
+	bl	WaitDdrLevelDone
 
 #ifdef LVL_DEBUG
 	MM_PRINTSTR("\r\nwrite leveling done\r\n")
@@ -296,7 +292,8 @@ dll_wrdqs_add0:
 	st.b	$t4, $t1, OFFSET_WRDQ_LTHF //set wrdq_lt_half
 2:
 #endif
-	li.d    $tp, MDL_CNT;  beq  $t6, $tp, 99f; 	li.d    $tp, MDL_CNT;  bge     $t6, $tp, leveling_failed; 99:
+	li.w	$tp, MDL_CNT
+	bgeu	$t6, $tp, leveling_failed
 	nop
 	addi.d   $t6, $t6, 0x1
 	b 	lvl_req_set0
@@ -378,9 +375,7 @@ lvl_req_set1:
 #endif
 
 lvl_done_sampling1:
-	ld.b	$a0, $t8, 0x186
-	beqz	$a0, lvl_done_sampling1
-	nop
+	bl	WaitDdrLevelDone
 
 #ifdef LVL_DEBUG
 	MM_PRINTSTR("\r\nwrite leveling done\r\n")
@@ -430,7 +425,8 @@ dll_wrdqs_add1:
 	st.b	$t4, $t1, OFFSET_WRDQ_LTHF //set wrdq_lt_half
 2:
 #endif
-	li.d    $tp, MDL_CNT;  beq  $t6, $tp, 99f; 	li.d    $tp, MDL_CNT;  bge     $t6, $tp, leveling_failed; 99:
+	li.w	$tp, MDL_CNT
+	bgeu	$t6, $tp, leveling_failed
 	nop
 	addi.d   $t6, $t6, 0x1
 	b 	lvl_req_set1
@@ -1231,7 +1227,7 @@ reset_init_start_new2:
 	bl      WaitDdrInitDone
 #endif
 
-	MM_PRINTSTR("\r\nwrite leveling finist.h and gate leveling begin\r\n")
+	MM_PRINTSTR("\r\nwrite leveling finished, gate leveling begin\r\n")
 #ifdef  PRINT_DDR_LEVELING   //print registers
 	MM_PRINTSTR("\r\nThe MC param after write leveling is:\r\n")
 	PRINT_THE_MC_PARAM
@@ -1260,11 +1256,7 @@ glvl_mode_set10:
 
 	li.d     $a1, 0x1
 glvl_ready_sampling:
-	li.d     $t1, 0x180
-	or      $t1, $t1, $t8
-	ld.b      $a0, $t1, 0x5
-	bne     $a0, $a1, glvl_ready_sampling
-	nop
+	bl	WaitDdrLevelReady
 
 #ifdef SIGNAL_DEPICT_DEBUG
 	MM_PRINTSTR("\r\nthe signal depict begin:\r\n")
@@ -1314,12 +1306,7 @@ t_glvl_req_set:
 	li.d	$a0, 0x0
 	st.b      $a0, $t4, 0x1
 
-1:			//glvl_done_sampling
-	li.d     $t4, 0x180
-	or      $t4, $t4, $t8
-	ld.b      $a0, $t4, 0x6
-	li.d    $tp, 0x1;  bne     $a0, $tp, 1b
-	nop
+	bl	WaitDdrLevelDone
 
 	ld.b	$a0, $t5, 0x7
 	li.d	$t4, 0x1
@@ -1333,12 +1320,7 @@ t_glvl_req_set:
 	li.d	$a0, 0x0
 	st.b      $a0, $t4, 0x1
 
-1:			//glvl_done_sampling
-	li.d     $t4, 0x180
-	or      $t4, $t4, $t8
-	ld.b      $a0, $t4, 0x6
-	li.d    $tp, 0x1;  bne     $a0, $tp, 1b
-	nop
+	bl	WaitDdrLevelDone
 
 	ld.b	$a0, $t5, 0x7
 	li.d	$t4, 0x1
@@ -1354,12 +1336,7 @@ t_glvl_req_set:
 	li.d	$a0, 0x0
 	st.b      $a0, $t4, 0x1
 
-1:			//glvl_done_sampling
-	li.d     $t4, 0x180
-	or      $t4, $t4, $t8
-	ld.b      $a0, $t4, 0x6
-	li.d    $tp, 0x1;  bne     $a0, $tp, 1b
-	nop
+	bl	WaitDdrLevelDone
 
 	ld.b	$a0, $t5, 0x7
 	li.d	$t4, 0x1
@@ -1455,6 +1432,7 @@ reset_rd_oe:
 	or	$t1, $t1, $t8
 	li.d	$t2, 0x180
 	or	$t2, $t2, $t8
+	li.w	$t6, 0		// Reset before the first request, then only on lane advance.
 glvl_req_set0:
 	li.d	$a0, 0x1
 	st.b	$a0, $t8, 0x181
@@ -1462,11 +1440,8 @@ glvl_req_set0:
 	st.b	$a0, $t8, 0x181
 
 glvl_done_sampling0:
-	ld.b	$a0, $t8, 0x186
-	beqz	$a0, glvl_done_sampling0
-	nop
+	bl	WaitDdrLevelDone
 
-	li.d     $t6, 0x0
 glvl_resp_set0:
 	ld.b	$a0, $t2, 0x7
 	li.d	$t4, 0x3
@@ -1513,7 +1488,8 @@ dll_gate_add0:
 	st.b	$a0, $t1, OFFSET_ODTOE_END
 */
 1:
-	li.d    $tp, MDL_CNT;  beq  $t6, $tp, 99f; 	li.d    $tp, MDL_CNT;  bge     $t6, $tp, leveling_failed; 99:
+	li.w	$tp, MDL_CNT
+	bgeu	$t6, $tp, leveling_failed
 	nop
 	addi.d   $t6, $t6, 0x1
 	b 	glvl_req_set0
@@ -1554,6 +1530,7 @@ reset_init_start:
 	li.d	$t2, 0x180
 	or	$t2, $t2, $t8
 	li.d	$s7, GATE_FILTER_LENGTH
+	li.w	$t6, 0		// Reset before the first request, then only on lane advance.
 glvl_req_set1:
 #ifdef LVL_DEBUG
 	MM_PRINTSTR("\r\ngate leveling req\r\n")
@@ -1564,9 +1541,7 @@ glvl_req_set1:
 	st.b	$a0, $t8, 0x181
 
 glvl_done_sampling1:
-	ld.b	$a0, $t8, 0x186
-	beqz	$a0, glvl_done_sampling1
-	nop
+	bl	WaitDdrLevelDone
 
 glvl_resp_set1:
 	ld.b	$a0, $t2, 0x7
@@ -1615,7 +1590,8 @@ dll_gate_add1:
 	st.b	$a0, $t1, OFFSET_ODTOE_END
 */
 1:
-	li.d    $tp, MDL_CNT;  beq  $t6, $tp,  99f; 	li.d    $tp, MDL_CNT;  bge     $t6, $tp,  leveling_failed; 99:
+	li.w	$tp, MDL_CNT
+	bgeu	$t6, $tp, leveling_failed
 	nop
 	addi.d   $t6, $t6, 0x1
 	b 	    glvl_req_set1
@@ -1711,6 +1687,9 @@ glvl_resp_set1_done:
 	or	$t2, $t2, $t8
 
 	li.d     $t5,     0x0
+	// A missing preamble edge can keep reissuing completed requests.
+	// a7 is private to the outer sweep. Preserve it across per-request waits.
+	li.w	$a7, MDL_CNT
 preamble_check_init:
 /* check the preamble exist */
 	MM_PRINTSTR("\r\nPREAMBLE CHECK!!\r\n")
@@ -1868,7 +1847,8 @@ test_continuous5_0:
 	nop
 	li.d    $tp, 0x1;  beq	$s6, $tp, glvl_check_preamble_end
 	nop
-	li.d    $tp, GCL_CNT;  beq  $t5, $tp, 99f; 	li.d    $tp, GCL_CNT;  bge     $t5, $tp, leveling_failed; 99:
+	li.w	$tp, GCL_CNT
+	bgeu	$t5, $tp, leveling_failed
 	nop
 	addi.d   $t5, $t5, 0x1
 	b	glvl_check_preamble_fail
@@ -1942,6 +1922,8 @@ glvl_check_preamble_fail:
 
 	li.d	$t3, 0x0
 glvl_redo_req_set_0:
+	beqz	$a7, DdrPreambleFailed
+	addi.w	$a7, $a7, -1
 	li.d     $t4, 0x180
 	or      $t4, $t4, $t8
 	li.d     $a0, 0x1
@@ -1949,12 +1931,7 @@ glvl_redo_req_set_0:
 	li.d	$a0, 0x0
 	st.b      $a0, $t4, 0x1
 
-1:			//glvl_done_sampling
-	li.d     $t4, 0x180
-	or      $t4, $t4, $t8
-	ld.b      $a0, $t4, 0x6
-	li.d    $tp, 0x1;  bne     $a0, $tp, 1b
-	nop
+	bl	WaitDdrLevelDone
 
 #ifdef LVL_DEBUG
 	MM_PRINTSTR("\r\npreamble req\r\nrd_oe is")
@@ -2166,12 +2143,7 @@ glvl_check_preamble_end:
 	or      $t4, $t4, $t8
 	li.d     $a0, 0x1
 	st.b      $a0, $t4, 0x0
-1:
-	li.d     $t4, 0x160
-	or      $t4, $t4, $t8
-	ld.b      $a0, $t4, 0x3
-	beqz    $a0, 1b
-	nop
+	bl	WaitDdrInitDone
 #endif
 
 #if 0
@@ -2232,6 +2204,8 @@ glvl_last_check_end:
 	addi.d	$t2, $t2, 0x1
 	li.d  $tp, 0x1;  sub.d	$s7, $s7, $tp
 	li.d     $t5,     0x0
+
+	li.w	$a7, MDL_CNT
 	bnez	$s7, preamble_check_init
 	nop
 #endif
@@ -2293,12 +2267,7 @@ rddqs_lthalf_set1:
 	or      $t4, $t4, $t8
 	li.d     $a0, 0x1
 	st.b      $a0, $t4, 0x0
-1:
-	li.d     $t4, 0x160
-	or      $t4, $t4, $t8
-	ld.b      $a0, $t4, 0x3
-	beqz    $a0, 1b
-	nop
+	bl	WaitDdrInitDone
 #endif
 
 #if 1
@@ -2387,17 +2356,14 @@ gate_sub_end:
 	ori     $a0, $a0, 0x1
 	st.d      $a0, $t1, 0x0
 
-1:
-	li.d     $t1, 0x160
-	or      $t1, $t1, $t8
-	ld.d      $a0, $t1, 0x0
-	li.d     $t4, 0x00000000ff000000
-	and     $a0, $a0, $t4
-	beqz    $a0, 1b
-	nop
+	bl	WaitDdrInitDone
 #endif
 
+	// Limit repeated read-gate corrections even if Lvl_done is asserted.
+	li.w	$a7, GCL_CNT
 rd_oe_sub:
+	beqz	$a7, DdrReadGateFailed
+	addi.w	$a7, $a7, -1
 
 get_burst_length_half: //save in $a6
 	li.d     $t1, 0x168
@@ -2424,14 +2390,7 @@ glvl_req_set_last_0:
 
 	li.d     $a1, 0x1
 glvl_done_sampling_last_0:
-	li.d     $t1, 0x180
-	or      $t1, $t1, $t8
-	ld.d      $a0, $t1, 0x0
-	li.d     $t4, 0x00ff000000000000
-	and     $a0, $a0, $t4
-	srli.d    $a0, $a0, 48
-	bne     $a0, $a1, glvl_done_sampling_last_0
-	nop
+	bl	WaitDdrLevelDone
 
 glvl_resp_last_0:
 	li.d     $s7, 0x0
@@ -2454,14 +2413,7 @@ glvl_req_set_last_1:
 
 	li.d     $a1, 0x1
 glvl_done_sampling_last_1:
-	li.d     $t1, 0x180
-	or      $t1, $t1, $t8
-	ld.d      $a0, $t1, 0x0
-	li.d     $t4, 0x00ff000000000000
-	and     $a0, $a0, $t4
-	srli.d    $a0, $a0, 48
-	bne     $a0, $a1, glvl_done_sampling_last_1
-	nop
+	bl	WaitDdrLevelDone
 
 glvl_resp_last_1:
 	li.d     $t1, 0x180
@@ -3104,8 +3056,14 @@ test_memory:
     b       .LleaveLeveling
 
 leveling_failed:
-    MM_PRINTSTR("LS2K1000LA SEC: DDR leveling failed\r\n")
-    b       PreMemHalt
+	la.pcrel $a0, .LlevelError
+	b	DdrTrainingError
+DdrPreambleFailed:
+	la.pcrel $a0, .LpreambleError
+	b	DdrTrainingError
+DdrReadGateFailed:
+	la.pcrel $a0, .LreadGateError
+	b	DdrTrainingError
 
 .LleaveLeveling:
 	li.d     $t1, 0x180
@@ -3119,25 +3077,77 @@ leveling_failed:
     jirl    $zero, $ra, 0
 	nop
 
-/* The PMON leveling entry preserves its caller's return address in s5.
- * Byte 3 of MC register 0x160 is the same init-done field at all five
- * restart points. tp is the macro scratch register in this assembly. */
+/* PMON keeps the caller's return address in s5. These stackless leaf
+ * waits only use a0 and tp. Table 12-2: DRAM_INIT[0] is CS0 on this board,
+ * LVL_READY and LVL_DONE are at bytes 5 and 6 of the 0x180 register. */
 WaitDdrInitDone:
-    li.w    $tp, 0x1000000
+	li.w	$tp, 0x1000000
 1:
-    ld.bu   $a0, $t8, 0x163
-    bnez    $a0, 2f
-    addi.w  $tp, $tp, -1
-    bnez    $tp, 1b
+	ld.bu	$a0, $t8, 0x163
+	andi	$a0, $a0, 1
+	bnez	$a0, 2f
+	addi.w	$tp, $tp, -1
+	bnez	$tp, 1b
 DdrInitTimeout:
-    la.pcrel $a0, .LddrInitTimeout
-    bl      stringserial
-    b       PreMemHalt
+	la.pcrel $a0, .LddrInitTimeout
+	b	DdrTrainingError
 2:
-    jr      $ra
+	jr	$ra
+
+WaitDdrLevelReady:
+	li.w	$tp, 0x1000000
+1:
+	ld.bu	$a0, $t8, 0x185
+	addi.w	$a0, $a0, -1
+	beqz	$a0, 2f
+	addi.w	$tp, $tp, -1
+	bnez	$tp, 1b
+	la.pcrel $a0, .LlevelReadyTimeout
+	b	DdrTrainingError
+2:
+	jr	$ra
+
+WaitDdrLevelDone:
+	li.w	$tp, 0x1000000
+1:
+	ld.bu	$a0, $t8, 0x186
+	addi.w	$a0, $a0, -1
+	beqz	$a0, 2f
+	addi.w	$tp, $tp, -1
+	bnez	$tp, 1b
+	la.pcrel $a0, .LlevelDoneTimeout
+	b	DdrTrainingError
+2:
+	jr	$ra
+
+DdrWidthMismatch:
+	la.pcrel $a0, .LddrWidthMismatch
+DdrTrainingError:
+	// Report the last training call site on both early UARTs, without RAM.
+	move	$t0, $ra
+	bl	stringserial
+	move	$a0, $t0
+	bl	hexserial
+	la.pcrel $a0, .LddrNewline
+	bl	stringserial
+	b	PreMemHalt
 .section .rodata
+.LddrWidthMismatch:
+	.asciz "LS2K1000LA SEC: DDR width mismatch, ra="
 .LddrInitTimeout:
-    .asciz "LS2K1000LA SEC: DDR init timeout\r\n"
+	.asciz "LS2K1000LA SEC: DDR init timeout, ra="
+.LlevelReadyTimeout:
+	.asciz "LS2K1000LA SEC: DDR LVL_READY timeout, ra="
+.LlevelDoneTimeout:
+	.asciz "LS2K1000LA SEC: DDR LVL_DONE timeout, ra="
+.LlevelError:
+	.asciz "LS2K1000LA SEC: DDR leveling failed, ra="
+.LpreambleError:
+	.asciz "LS2K1000LA SEC: DDR preamble failed, ra="
+.LreadGateError:
+	.asciz "LS2K1000LA SEC: DDR read gate failed, ra="
+.LddrNewline:
+	.asciz "\r\n"
 .text
 
 LEAF(hexserial4)

@@ -1,6 +1,137 @@
+--- a/Application/ModernSetupApp/ModernSetupAppInternal.h
++++ b/Application/ModernSetupApp/ModernSetupAppInternal.h
+@@ -43,9 +43,9 @@
+ #include <ModernUi/ModernUiTheme.h>
+
+ #define CARD_GAP           16
+-#define TOP_BAR_HEIGHT     54
+-#define TAB_BAR_HEIGHT     54
+-#define PAGE_TITLE_HEIGHT  80
++#define TOP_BAR_HEIGHT     34
++#define TAB_BAR_HEIGHT     48
++#define PAGE_TITLE_HEIGHT  48
+ #define FOOTER_HEIGHT      36
+ #define SCREEN_MARGIN      24
+ #define MAX_BOOT_ROWS      9
+@@ -64,11 +64,7 @@
+ //
+ #define MODERN_SETUP_DASHBOARD_SERVER_CARD    (DASHBOARD_QUICK_CARD_COUNT - 1)
+ #define DASHBOARD_SECTION_TITLE_TOP 12
+-#define DASHBOARD_QUICK_CARD_TOP    64
+-#define DASHBOARD_QUICK_CARD_GAP    40
+-#define DASHBOARD_QUICK_GROUP_LABEL_OFFSET 24
+-#define DASHBOARD_QUICK_CARD_BOTTOM 10
+-#define DASHBOARD_QUICK_VALUE_MIN_HEIGHT  36
++#define SETUP_LIST_TITLE_HEIGHT 64
+ //
+ // Exit-page row layout, shared by DrawExit (drawing) and the pointer hit-test
+ // (input routing) so click targets always match the painted rows.
+@@ -167,9 +163,8 @@
+   UINTN           CardsPerRow;
+   UINTN           Rows;
+   UINTN           CardGap;
+-  UINTN           CardTop;
++  UINTN           CardCount;
+   UINTN           CardHeight;
+-  UINTN           CardWidth;
+ } MODERN_SETUP_DASHBOARD_QUICK_GRID;
+
+ typedef struct {
+@@ -179,6 +174,7 @@
+   UINTN           RowHeight;
+   UINTN           RowStride;
+   UINTN           FirstRowY;
++  UINTN           FirstIndex;
+   UINTN           MaxVisibleRows;
+   UINTN           HorizontalPad;
+   BOOLEAN         HasPreviewPane;
+@@ -403,6 +399,12 @@
+ ModernSetupGetPageSelectableCount (
+   IN MODERN_UI_RENDER_CONTEXT  *Ui,
+   IN SETUP_PAGE                Page
++  );
++
++MODERN_UI_RECT
++ModernSetupDashboardCardRect (
++  IN CONST MODERN_SETUP_DASHBOARD_QUICK_GRID  *Grid,
++  IN UINTN                                   Index
+   );
+
+ BOOLEAN
+@@ -412,6 +414,18 @@
+   OUT MODERN_SETUP_DASHBOARD_QUICK_GRID  *Grid
+   );
+
++VOID
++ModernSetupPositionList (
++  IN OUT MODERN_SETUP_PAGE_LIST_LAYOUT *Layout,
++  IN     UINTN                         Count,
++  IN     UINTN                         Selection
++  );
++
++UINTN
++ModernSetupLanguageMenuY (
++  IN MODERN_UI_RECT Panel
++  );
++
+ BOOLEAN
+ ModernSetupGetPageListLayout (
+   IN  MODERN_UI_RENDER_CONTEXT       *Ui,
+@@ -596,16 +610,15 @@
+ /**
+   Hit-test a list-page (Boot / Devices / Preferences) row for a pointer click.
+
+-  Uses the same `ModernSetupGetPageListLayout` parameters and selectable count
+-  the page's drawing uses, so click bands match the painted rows. The vertical
+-  band is the row stride starting at the first row, so a click anywhere on a
+-  row line selects it.
++  Only the painted portion of a row is a click target. Translate its position
++  back to an entry in the original boot or device snapshot.
+
+   @param[in]  Ui    Initialized render context. Must not be NULL.
+   @param[in]  Page  List page under test (non-list pages return FALSE).
+   @param[in]  X     Pointer X in pixels.
+   @param[in]  Y     Pointer Y in pixels.
+-  @param[out] Row   Receives the clicked visible row index. Must not be NULL.
++  @param[in]  Selection Current absolute selection for a scrolling list.
++  @param[out] Row   Receives the clicked row index. Must not be NULL.
+
+   @retval TRUE   (X,Y) lies on a visible list row; *Row is set.
+   @retval FALSE  Not a list page, or no row at this position.
+@@ -616,6 +629,7 @@
+   IN  SETUP_PAGE                Page,
+   IN  UINTN                     X,
+   IN  UINTN                     Y,
++  IN  UINTN                     Selection,
+   OUT UINTN                     *Row
+   );
+
+@@ -789,6 +803,7 @@
+
+ UINTN
+ ModernSetupQuickSettingsRowOffset (
++  IN UINTN  Height,
+   IN UINTN  Row
+   );
+
 --- a/Application/ModernSetupApp/ModernSetupApp.c
 +++ b/Application/ModernSetupApp/ModernSetupApp.c
-@@ -453,20 +453,20 @@
+@@ -383,10 +383,12 @@
+
+         Focus      = SetupFocusContent;
+         Event.Type = ModernUiInputEnter;
+-      } else if ((Page == PageSecurity) && ModernSetupHitTestPageListRow (&Ui, Page, PointerX, PointerY, &ListRowHit)) {
++      } else if ((Page == PageSecurity) && ModernSetupHitTestPageListRow (&Ui, Page, PointerX, PointerY,
++                    ModernSetupGetPageSelection (Page, DashboardSelection, BootSelection, DeviceSelection, PreferencesSelection, ExitSelection), &ListRowHit)) {
+         Focus = SetupFocusContent;
+         Event.Type = ModernUiInputEnter;
+-      } else if (ModernSetupHitTestPageListRow (&Ui, Page, PointerX, PointerY, &ListRowHit)) {
++      } else if (ModernSetupHitTestPageListRow (&Ui, Page, PointerX, PointerY,
++                    ModernSetupGetPageSelection (Page, DashboardSelection, BootSelection, DeviceSelection, PreferencesSelection, ExitSelection), &ListRowHit)) {
+         //
+         // Boot / Devices / Preferences / Quick Settings list rows are
+         // two-stage: the first click only selects the row (focus + highlight),
+@@ -453,20 +455,20 @@
 
      if ((Focus == SetupFocusContent) && (Page == PageBoot) && (Event.Type == ModernUiInputOther)) {
        if (ModernSetupBootSelectionIsNativeFallback (BootSelection, ModernSetupGetPageSelectableCount (&Ui, PageBoot))) {
@@ -24,7 +155,16 @@
              Redraw = TRUE;
              break;
            case L'+':
-@@ -675,7 +675,7 @@
+@@ -530,7 +532,7 @@
+           } else {
+             Focus = SetupFocusNav;
+           }
+-        } else if ((Focus == SetupFocusNav) && (Page != PageDashboard)) {
++        } else if (Focus == SetupFocusNav) {
+           Page = ModernSetupMoveSecondaryNavPage (Page, FALSE);
+           mModernSetupLanguageDropdownOpen = FALSE;
+           ModernSetupCancelPreferencePopup ();
+@@ -675,7 +677,7 @@
            Redraw = TRUE;
          } else if (Page == PageDevices) {
            Status = ModernSetupOpenSelectedDeviceEntry (DeviceSelection);
@@ -35,23 +175,462 @@
            if (mModernSetupPreferencePopupOpen) {
 --- a/Application/ModernSetupApp/ModernSetupAppActions.c
 +++ b/Application/ModernSetupApp/ModernSetupAppActions.c
-@@ -423,6 +423,10 @@
+@@ -143,8 +143,7 @@
+   MODERN_SETUP_DASHBOARD_QUICK_GRID  Grid;
+   UINTN                              VisibleCount;
+   UINTN                              Index;
+-  UINTN                              CardX;
+-  UINTN                              CardY;
++  MODERN_UI_RECT                     Rect;
+
+   if ((Ui == NULL) || (Card == NULL)) {
+     return FALSE;
+@@ -157,16 +156,13 @@
+   }
+
+   //
+-  // Same placement formula the dashboard drawing loop uses; bounded by the
+-  // platform-visible count so a hidden card can never be clicked.
++  // The last row uses its own column count, exactly as painted.
+   //
+-  VisibleCount = ModernSetupDashboardVisibleQuickCardCount ();
++  VisibleCount = Grid.CardCount;
+   for (Index = 0; Index < VisibleCount; Index++) {
+-    CardX = Grid.Panel.X + 20 + ((Index % Grid.CardsPerRow) * (Grid.CardWidth + Grid.CardGap));
+-    CardY = Grid.Panel.Y + Grid.CardTop + ((Index / Grid.CardsPerRow) * (Grid.CardHeight + Grid.CardGap));
+-    if ((X >= CardX) && (X < (CardX + Grid.CardWidth)) &&
+-        (Y >= CardY) && (Y < (CardY + Grid.CardHeight)))
+-    {
++    Rect = ModernSetupDashboardCardRect (&Grid, Index);
++    if ((X >= Rect.X) && (X < Rect.X + Rect.Width) &&
++        (Y >= Rect.Y) && (Y < Rect.Y + Rect.Height)) {
+       *Card = Index;
+       return TRUE;
+     }
+@@ -222,7 +218,7 @@
+   //
+   if (mModernSetupLanguageDropdownOpen) {
+     DropdownX = RowX + RowWidth - MODERN_SETUP_EXIT_VALUE_WIDTH - 12;
+-    DropdownY = Panel.Y + MODERN_SETUP_EXIT_ROW_TOP + MODERN_SETUP_EXIT_ROW_COUNT * MODERN_SETUP_EXIT_ROW_STRIDE - 8;
++    DropdownY = ModernSetupLanguageMenuY (Panel);
+     for (Option = 0; Option < MODERN_SETUP_LANGUAGE_OPTION_COUNT; Option++) {
+       OptionTop = DropdownY + 7 + Option * 34;
+       if ((X >= (DropdownX + 6)) && (X < (DropdownX + MODERN_SETUP_EXIT_VALUE_WIDTH - 6)) &&
+@@ -299,67 +295,57 @@
+   )
+ {
+   MODERN_UI_RECT  Content;
+-  UINTN           TopHeight;
+-  UINTN           QuickY;
+-  UINTN           QuickHeight;
+-  UINTN           QuickGap;
+-  UINTN           CardAreaWidth;
+-  UINTN           MaxRows;
+-  UINTN           ValueMinHeight;
+-  UINTN           CardCount;
++  UINTN           Gap;
++  UINTN           Overview;
++  UINTN           Height;
+   BOOLEAN         Compact;
+
+   if ((Ui == NULL) || (Grid == NULL)) {
+     return FALSE;
+   }
+-
+-  //
+-  // Lay the grid out for the cards actually visible on this platform (the
+-  // server-inventory card may be hidden), so the columns/rows reflow instead of
+-  // leaving a gap. See Docs/AppFeatureStandard.md.
+-  //
+-  CardCount = ModernSetupDashboardVisibleQuickCardCount ();
+-
+-  ZeroMem (Grid, sizeof (*Grid));
+-  Compact     = (BOOLEAN)(DashboardDensity == ModernUiDashboardDensityCompact);
+-  Content     = ModernSetupDashboardContentRect (Ui);
+-  TopHeight   = Compact ? ((Content.Height >= 460) ? 236 : 204) :
+-                ((Content.Height >= 460) ? 300 : 232);
+-  QuickGap    = Compact ? 10 : 16;
+-  QuickY      = Content.Y + TopHeight + QuickGap;
+-  QuickHeight = (Content.Height > (TopHeight + QuickGap)) ? (Content.Height - TopHeight - QuickGap) : 0;
+-  if (QuickHeight <= 110) {
++  ZeroMem (Grid, sizeof (*Grid));
++  Content = ModernSetupDashboardContentRect (Ui);
++  if ((Content.Width < 500) || (Content.Height < 278)) {
+     return FALSE;
+   }
+
+-  Grid->Visible    = TRUE;
+-  Grid->Panel      = (MODERN_UI_RECT){ Content.X, QuickY, Content.Width, QuickHeight };
+-  Grid->CardGap    = Compact ? 20 : DASHBOARD_QUICK_CARD_GAP;
+-  Grid->CardTop    = Compact ? 42 : DASHBOARD_QUICK_CARD_TOP;
+-  CardAreaWidth    = (Grid->Panel.Width > 40) ? (Grid->Panel.Width - 40) : Grid->Panel.Width;
+-  ValueMinHeight   = Compact ? 30 : DASHBOARD_QUICK_VALUE_MIN_HEIGHT;
+-  MaxRows          = (Grid->Panel.Height > (Grid->CardTop + ValueMinHeight + DASHBOARD_QUICK_CARD_BOTTOM)) ?
+-                     ((Grid->Panel.Height - Grid->CardTop - DASHBOARD_QUICK_CARD_BOTTOM + Grid->CardGap) / (ValueMinHeight + Grid->CardGap)) :
+-                     1;
+-  MaxRows          = MAX (1, MIN (CardCount, MaxRows));
+-  Grid->CardsPerRow = (CardCount + MaxRows - 1) / MaxRows;
+-  if ((Grid->Panel.Width >= 760) && (Grid->CardsPerRow < 3)) {
+-    Grid->CardsPerRow = 3;
+-  } else if ((Grid->Panel.Width >= 500) && (Grid->CardsPerRow < 2)) {
+-    Grid->CardsPerRow = 2;
+-  }
++  Compact = (BOOLEAN)(DashboardDensity == ModernUiDashboardDensityCompact);
++  Gap = Compact || (Content.Height < 400) ? 10 : CARD_GAP;
++  Grid->CardCount = ModernSetupDashboardVisibleQuickCardCount ();
++  Grid->CardsPerRow = MIN (4, Grid->CardCount);
++  Grid->Rows = (Grid->CardCount + Grid->CardsPerRow - 1) / Grid->CardsPerRow;
++  Grid->CardGap = Gap;
+
+-  Grid->CardsPerRow = MIN (CardCount, Grid->CardsPerRow);
+-  Grid->Rows        = (CardCount + Grid->CardsPerRow - 1) / Grid->CardsPerRow;
+-  Grid->CardWidth   = (CardAreaWidth > (Grid->CardGap * (Grid->CardsPerRow - 1))) ?
+-                      ((CardAreaWidth - (Grid->CardGap * (Grid->CardsPerRow - 1))) / Grid->CardsPerRow) :
+-                      MAX (1, CardAreaWidth / Grid->CardsPerRow);
+-  Grid->CardHeight  = (Grid->Panel.Height > (Grid->CardTop + DASHBOARD_QUICK_CARD_BOTTOM + (Grid->CardGap * (Grid->Rows - 1)))) ?
+-                      ((Grid->Panel.Height - Grid->CardTop - DASHBOARD_QUICK_CARD_BOTTOM - (Grid->CardGap * (Grid->Rows - 1))) / Grid->Rows) :
+-                      DASHBOARD_QUICK_VALUE_MIN_HEIGHT;
++  // Budget the overview and every row together. Even VGA retains the actions.
++  Overview = MIN (Content.Height * 54 / 100, Compact ? 256 : 320);
++  Overview = MAX (Overview, 166);
++  Height = Content.Height - Overview - Gap;
++  Grid->CardHeight = MIN ((Height - Gap * (Grid->Rows - 1)) / Grid->Rows, Compact ? 110 : 168);
++  Grid->Panel = (MODERN_UI_RECT){ Content.X, Content.Y + Overview + Gap, Content.Width, Height };
++  Grid->Visible = TRUE;
+   return TRUE;
+ }
+
++MODERN_UI_RECT
++ModernSetupDashboardCardRect (
++  IN CONST MODERN_SETUP_DASHBOARD_QUICK_GRID  *Grid,
++  IN UINTN                                   Index
++  )
++{
++  UINTN Row = Index / Grid->CardsPerRow;
++  UINTN Column = Index % Grid->CardsPerRow;
++  UINTN Count = MIN (Grid->CardsPerRow, Grid->CardCount - Row * Grid->CardsPerRow);
++  UINTN Span = Grid->Panel.Width + Grid->CardGap;
++  UINTN Left = Column * Span / Count;
++  UINTN Right = (Column + 1) * Span / Count;
++  return (MODERN_UI_RECT){
++    Grid->Panel.X + Left,
++    Grid->Panel.Y + Row * (Grid->CardHeight + Grid->CardGap),
++    Right - Left - Grid->CardGap,
++    Grid->CardHeight
++  };
++}
++
+ /**
+   Calculate the shared page-list row layout for setup pages.
+
+@@ -408,10 +394,19 @@
+
+   Compact               = (BOOLEAN)(DashboardDensity == ModernUiDashboardDensityCompact);
+   Layout->Panel         = ModernSetupContentRect (Ui);
+-  Layout->RowHeight     = Compact ? 44 : 50;
+-  Layout->RowStride     = Compact ? 50 : 58;
++  Layout->RowHeight     = Compact ? 48 : 52;
++  Layout->RowStride     = Layout->RowHeight + (Compact ? 4 : 8);
++  // Four two-line boot rows still fit in a 480-line mode.
++  if (Layout->Panel.Height < 310) {
++    Layout->RowHeight = 48;
++    Layout->RowStride = 54;
++  }
++  if (AllowPreviewPane) {
++    Layout->RowHeight = Compact ? 34 : 38;
++    Layout->RowStride = Layout->RowHeight + 4;
++  }
+   Layout->HorizontalPad = Compact ? 14 : 20;
+-  TitleArea             = Compact ? 54 : 62;
++  TitleArea             = SETUP_LIST_TITLE_HEIGHT;
+
+   if (Layout->Panel.Width < 600) {
+     Layout->HorizontalPad = MAX (6, Layout->HorizontalPad / 2);
+@@ -422,13 +417,10 @@
+                        (Layout->Panel.Width - (Layout->HorizontalPad * 2)) :
                         MAX (1, Layout->Panel.Width);
    Layout->FirstRowY  = Layout->Panel.Y + TitleArea;
-   AvailableHeight    = (Layout->Panel.Height > TitleArea) ? (Layout->Panel.Height - TitleArea) : 0;
-+  // The device list paints two 26-pixel group headers and a 6-pixel gap.
-+  if (AllowPreviewPane) {
-+    AvailableHeight = (AvailableHeight > 58) ? AvailableHeight - 58 : 0;
-+  }
+-  AvailableHeight    = (Layout->Panel.Height > TitleArea) ? (Layout->Panel.Height - TitleArea) : 0;
++  AvailableHeight    = (Layout->Panel.Height > TitleArea + 10) ? Layout->Panel.Height - TitleArea - 10 : 0;
    AvailableRows      = (AvailableHeight >= Layout->RowHeight) ?
                         ((AvailableHeight + Layout->RowStride - Layout->RowHeight) / Layout->RowStride) :
                         0;
---- a/Application/ModernSetupApp/ModernSetupAppChrome.c
-+++ b/Application/ModernSetupApp/ModernSetupAppChrome.c
-@@ -136,6 +136,56 @@
-   return mEnglishCompactTabLabels[Page];
+-  if ((AvailableRows == 0) && (AvailableHeight > 0)) {
+-    AvailableRows = 1;
+-  }
+
+   Layout->MaxVisibleRows = MIN (HardRowCap, AvailableRows);
+   if (Layout->MaxVisibleRows == 0) {
+@@ -443,7 +435,7 @@
+       Layout->RowWidth       = ListWidth;
+       Layout->PreviewPanel   = (MODERN_UI_RECT){
+                                  Layout->RowX + ListWidth + PreviewGap,
+-                                 Layout->FirstRowY - 8,
++                                 Layout->FirstRowY,
+                                  Layout->Panel.Width - (Layout->HorizontalPad * 2) - ListWidth - PreviewGap,
+                                  (Layout->Panel.Height > (TitleArea + 12)) ? (Layout->Panel.Height - TitleArea - 12) : Layout->RowHeight
+                                };
+@@ -451,6 +443,35 @@
+   }
+
+   return TRUE;
++}
++
++/** Keep the selected snapshot entry visible without reordering it. */
++VOID
++ModernSetupPositionList (
++  IN OUT MODERN_SETUP_PAGE_LIST_LAYOUT *Layout,
++  IN     UINTN                         Count,
++  IN     UINTN                         Selection
++  )
++{
++  if (Count == 0) {
++    Layout->MaxVisibleRows = 0;
++    return;
++  }
++  Layout->MaxVisibleRows = MIN (Count, Layout->MaxVisibleRows);
++  Selection = MIN (Selection, Count - 1);
++  Layout->FirstIndex = (Selection < Layout->MaxVisibleRows) ? 0 : Selection + 1 - Layout->MaxVisibleRows;
++}
++
++UINTN
++ModernSetupLanguageMenuY (
++  IN MODERN_UI_RECT Panel
++  )
++{
++  UINTN Top = Panel.Y + MODERN_SETUP_EXIT_ROW_TOP - 10;
++  UINTN Height = 14 + MODERN_SETUP_LANGUAGE_OPTION_COUNT * 34;
++  UINTN LastRow = Top + (MODERN_SETUP_EXIT_ROW_COUNT - 1) * MODERN_SETUP_EXIT_ROW_STRIDE;
++  UINTN Below = LastRow + MODERN_SETUP_EXIT_ROW_HEIGHT + 6;
++  return (Below + Height <= Panel.Y + Panel.Height) ? Below : LastRow - Height - 6;
  }
 
+ /**
+@@ -878,19 +899,9 @@
+                ModernSetupDashboardVisibleQuickCardCount () : 0;
+       }
+     case PageBoot:
+-      {
+-        MODERN_SETUP_PAGE_LIST_LAYOUT  Layout;
+-
+-        return ModernSetupGetPageListLayout (Ui, mModernSetupPreferences.DashboardDensity, MAX_BOOT_ROWS + MODERN_SETUP_NATIVE_BOOT_TOOLS_ROW_COUNT, FALSE, &Layout) ?
+-               MIN (ModernSetupGetBootSelectableCount (), Layout.MaxVisibleRows) : 0;
+-      }
++      return ModernSetupGetBootSelectableCount ();
+     case PageDevices:
+-      {
+-        MODERN_SETUP_PAGE_LIST_LAYOUT  Layout;
+-
+-        return ModernSetupGetPageListLayout (Ui, mModernSetupPreferences.DashboardDensity, MAX_DEVICE_ROWS, TRUE, &Layout) ?
+-               MIN (ModernSetupGetVisibleDeviceCount (), Layout.MaxVisibleRows) : 0;
+-      }
++      return ModernSetupGetVisibleDeviceCount ();
+     case PageCatalog:
+       return ModernSetupCatalogSelectableCount ();
+     case PagePreferences:
+@@ -919,14 +930,18 @@
+     return (MODERN_UI_RECT){ 0, 0, 0, 0 };
+   }
+
+-  return (MODERN_UI_RECT){ Panel.X + 20, Panel.Y + 244, Panel.Width - 40, 40 };
++  return (MODERN_UI_RECT){ Panel.X + 20, Panel.Y + 224, Panel.Width - 40, 40 };
+ }
+
+ UINTN
+ ModernSetupQuickSettingsRowOffset (
++  IN UINTN  Height,
+   IN UINTN  Row
+   )
+ {
++  if (Height < 440) {
++    return 40 + Row * 24;
++  }
+   return 96 + Row * 27 + ((Row >= 4) ? 30 : 0) + ((Row >= 6) ? 30 : 0);
+ }
+
+@@ -938,7 +953,8 @@
+   @param[in]  Page  List page under test.
+   @param[in]  X     Pointer X in pixels.
+   @param[in]  Y     Pointer Y in pixels.
+-  @param[out] Row   Receives the clicked visible row index. Must not be NULL.
++  @param[in]  Selection Current selection in the snapshot.
++  @param[out] Row   Receives the clicked row index. Must not be NULL.
+
+   @retval TRUE   (X,Y) lies on a visible list row; *Row is set.
+   @retval FALSE  Not a list page, or no row at this position.
+@@ -949,6 +965,7 @@
+   IN  SETUP_PAGE                Page,
+   IN  UINTN                     X,
+   IN  UINTN                     Y,
++  IN  UINTN                     Selection,
+   OUT UINTN                     *Row
+   )
+ {
+@@ -977,8 +994,8 @@
+       for (Index = 0; Index < MODERN_SETUP_QUICK_SETTINGS_ROW_COUNT; Index++) {
+         if ((X >= Rect.X + 22) && (X < Rect.X + Rect.Width - 22) &&
+             (Rect.Width >= 164) &&
+-            (Y >= Rect.Y + ModernSetupQuickSettingsRowOffset (Index) - 3) &&
+-            (Y < Rect.Y + ModernSetupQuickSettingsRowOffset (Index) + 21))
++            (Y >= Rect.Y + ModernSetupQuickSettingsRowOffset (Rect.Height, Index) - 3) &&
++            (Y < Rect.Y + ModernSetupQuickSettingsRowOffset (Rect.Height, Index) + 21))
+         {
+           *Row = Index;
+           return TRUE;
+@@ -1002,9 +1019,19 @@
+       AllowPreviewPane = TRUE;
+       break;
+     case PagePreferences:
+-      HardRowCap       = MODERN_SETUP_PREFERENCE_ROW_COUNT;
+-      AllowPreviewPane = FALSE;
+-      break;
++      {
++        MODERN_UI_RECT Panel = ModernSetupContentRect (Ui);
++        UINTN Step = MIN (42, (Panel.Height - 48) / MODERN_SETUP_PREFERENCE_ROW_COUNT);
++        if ((X < Panel.X + 26) || (X >= Panel.X + Panel.Width - 26) || (Y < Panel.Y + 40)) {
++          return FALSE;
++        }
++        Index = (Y - Panel.Y - 40) / Step;
++        if ((Index >= MODERN_SETUP_PREFERENCE_ROW_COUNT) || ((Y - Panel.Y - 40) % Step >= Step - 4)) {
++          return FALSE;
++        }
++        *Row = Index;
++        return TRUE;
++      }
+     case PageQuickSettings:
+       HardRowCap       = MODERN_SETUP_QUICK_SETTINGS_ROW_COUNT;
+       AllowPreviewPane = FALSE;
+@@ -1026,11 +1053,12 @@
+   }
+
+   Index = (Y - Layout.FirstRowY) / Layout.RowStride;
+-  if (Index >= VisibleCount) {
++  ModernSetupPositionList (&Layout, VisibleCount, Selection);
++  if ((Index >= Layout.MaxVisibleRows) || ((Y - Layout.FirstRowY) % Layout.RowStride >= Layout.RowHeight)) {
+     return FALSE;
+   }
+
+-  *Row = Index;
++  *Row = Layout.FirstIndex + Index;
+   return TRUE;
+ }
+
+@@ -1318,8 +1346,9 @@
+   UINTN       Selection;
+
+   Status = ModernSetupFindSecureBootConfiguration (&Selection);
+-  return !EFI_ERROR (Status) ? L"Open setup" :
+-         ((Status == EFI_NOT_FOUND) ? L"Unavailable" : L"Discovery error");
++  return !EFI_ERROR (Status) ? ModernSetupCatalogUi (L"Open setup", L"打开设置") :
++         ((Status == EFI_NOT_FOUND) ? ModernSetupCatalogUi (L"Unavailable", L"不可用") :
++                                     ModernSetupCatalogUi (L"Discovery error", L"查找失败"));
+ }
+
+ /** Refresh discovery; never substitute a boot picker or unrelated formset. */
+@@ -1482,20 +1511,20 @@
+   if (Row == MODERN_SETUP_PREFERENCE_ROW_THEME) {
+     switch (Selection) {
+       case MODERN_UI_PREFERENCES_THEME_SYSTEM:
+-        return L"Default";
++        return ModernSetupCatalogUi (L"Default", L"默认");
+       case MODERN_UI_PREFERENCES_THEME_DARK:
+-        return L"Amber";
++        return ModernSetupCatalogUi (L"Amber", L"琥珀");
+       case MODERN_UI_PREFERENCES_THEME_RED:
+-        return L"Accent Red";
++        return ModernSetupCatalogUi (L"Accent Red", L"红色");
+       case MODERN_UI_PREFERENCES_THEME_GRAPHITE_GOLD:
+-        return L"Graphite Gold";
++        return ModernSetupCatalogUi (L"Graphite Gold", L"石墨金");
+       default:
+-        return L"Default";
++        return ModernSetupCatalogUi (L"Default", L"默认");
+     }
+   }
+
+   if (Row == MODERN_SETUP_PREFERENCE_ROW_DASHBOARD_DENSITY) {
+-    return (Selection == ModernUiDashboardDensityCompact) ? L"Compact" : L"Comfortable";
++    return (Selection == ModernUiDashboardDensityCompact) ? ModernSetupCatalogUi (L"Compact", L"紧凑") : ModernSetupCatalogUi (L"Comfortable", L"舒适");
+   }
+
+   return L"";
+@@ -1512,7 +1541,7 @@
+     case MODERN_SETUP_PREFERENCE_ROW_DASHBOARD_DENSITY:
+       return ModernSetupGetPreferenceChoiceName (Row, mModernSetupPreferences.DashboardDensity);
+     case MODERN_SETUP_PREFERENCE_ROW_BOOT_TIMEOUT:
+-      return L"Open native setup >";
++      return ModernSetupCatalogUi (L"Open native setup >", L"打开启动设置 >");
+     case MODERN_SETUP_PREFERENCE_ROW_PROFILE_NAME:
+       return mModernSetupPreferences.ProfileName;
+     case MODERN_SETUP_PREFERENCE_ROW_REMEMBER_LAST_PAGE:
+@@ -1749,10 +1778,14 @@
+
+   Panel  = ModernSetupContentRect (Ui);
+   Height = (mModernSetupPreferencePopupKind == ModernSetupPreferencePopupChoice) ?
+-           40 + ModernSetupGetPreferenceChoiceCount (mModernSetupPreferencePopupRow) * 34 : 118;
+-  return (MODERN_UI_RECT){ Panel.X + Panel.Width - 278,
+-                          Panel.Y + 72 + (mModernSetupPreferencePopupRow + 1) * 42 - 8,
+-                          240, Height };
++           46 + ModernSetupGetPreferenceChoiceCount (mModernSetupPreferencePopupRow) * 34 : 118;
++  UINTN Step = MIN (42, (Panel.Height - 48) / MODERN_SETUP_PREFERENCE_ROW_COUNT);
++  UINTN RowY = Panel.Y + 40 + mModernSetupPreferencePopupRow * Step;
++  UINTN Top = RowY + Step;
++  if (Top + Height > Panel.Y + Panel.Height) {
++    Top = (RowY >= Panel.Y + Height + 4) ? RowY - Height - 4 : Panel.Y + Panel.Height - Height;
++  }
++  return (MODERN_UI_RECT){ Panel.X + Panel.Width - 326, Top, 280, Height };
+ }
+
+ /** Return one painted choice band, excluding the gaps between choices. **/
+@@ -1762,7 +1795,7 @@
+   IN UINTN          Choice
+   )
+ {
+-  return (MODERN_UI_RECT){ Popup.X + 6, Popup.Y + 28 + Choice * 34, Popup.Width - 12, 30 };
++  return (MODERN_UI_RECT){ Popup.X + 6, Popup.Y + 36 + Choice * 34, Popup.Width - 12, 30 };
+ }
+
+ /**
+--- a/Application/ModernSetupApp/ModernSetupAppChrome.c
++++ b/Application/ModernSetupApp/ModernSetupAppChrome.c
+@@ -33,8 +33,10 @@
+   { PageQuickSettings, ModernUiStringPageQuickSettings, ModernUiStringPageQuickSettingsHint },
+   { PageServerInventory, ModernUiStringPageServerInventory, ModernUiStringPageServerInventoryHint },
+   { PagePreferences, ModernUiStringPagePreferences, ModernUiStringPagePreferencesHint },
+-  { PageExit,      ModernUiStringPageExit,      ModernUiStringPageExitHint      }
++  { PageExit,      ModernUiStringPageExit,      ModernUiStringPageExitHint      },
++  { PageCatalog,   ModernUiStringPageHii,       ModernUiStringMax               }
+ };
++STATIC_ASSERT (ARRAY_SIZE (mPages) == PageMax, "Missing setup page descriptor");
+
+ STATIC CONST SETUP_PAGE  mTopLevelPages[] = {
+   PageDashboard,
+@@ -58,7 +60,8 @@
+   L"Quick",
+   L"Assets",
+   L"Prefs",
+-  L"Exit"
++  L"Exit",
++  L"Setting Catalog"
+ };
+
+ STATIC CONST CHAR16  *mChineseCompactTabLabels[] = {
+@@ -75,7 +78,8 @@
+   L"设置",
+   L"资产",
+   L"偏好",
+-  L"退出"
++  L"退出",
++  L"配置目录"
+ };
+
+ /**
+@@ -134,6 +138,56 @@
+   }
+
+   return mEnglishCompactTabLabels[Page];
++}
++
 +STATIC
 +CONST CHAR16 *
 +ModernSetupNavLabel (IN CONST CHAR16 *Label)
@@ -100,12 +679,10 @@
 +    }
 +  }
 +  return Label;
-+}
-+
- /**
-   Build the displayed page hierarchy for the title area.
+ }
 
-@@ -233,7 +283,7 @@
+ /**
+@@ -233,7 +287,7 @@
        break;
    }
 
@@ -114,6 +691,17 @@
  }
 
 
+@@ -300,10 +354,6 @@
+   SETUP_PAGE               CurrentGroupPage;
+   UINTN                    Count;
+   UINTN                    Index;
+-
+-  if (Page == PageDashboard) {
+-    return Page;
+-  }
+
+   TopLevelPage = ModernSetupGetTopLevelPage (Page);
+   Pages        = AdvancedPages;
 @@ -504,7 +554,7 @@
      }
 
@@ -123,18 +711,315 @@
        RowText, RowBackground);
      RowY += 42;
    }
+@@ -547,8 +597,7 @@
+   } else {
+     ModernUiEngineDrawPage (Ui, &PageModel, Theme);
+   }
+-  // Frozen build identity, separate from both product version and RTC clock.
+-  ModernUiDrawText (Ui, SCREEN_MARGIN, 30, MODERN_SETUP_BUILD_STAMP, Theme->MutedText, Theme->HeaderPattern);
++
+ }
+
+ /**
+@@ -604,6 +653,9 @@
+   RightEdge = (Ui->Width > 52) ? (Ui->Width - 26) : Ui->Width;
+   TimeStart = (RightEdge > TimeWidth) ? (RightEdge - TimeWidth) : 0;
+
++  // Proportional digits change width. Erase the clock lane before repainting.
++  UINTN ClockLane = MIN (RightEdge, ModernUiMeasureText (L"88/88/8888  88:88:88") + 16);
++  ModernUiFillRect (Ui, (MODERN_UI_RECT){ RightEdge - ClockLane, 6, ClockLane, 18 }, Theme->HeaderPattern);
+   ModernUiDrawText (Ui, TimeStart, 6, TimeText, Theme->Text, Theme->HeaderPattern);
+ }
+
+@@ -964,6 +1016,8 @@
+
+   LocalSelectedTab = SelectedTab - FirstVisibleTab;
+
++  ModernUiFillRect (Ui, (MODERN_UI_RECT){ 0, TOP_BAR_HEIGHT, Ui->Width, TAB_BAR_HEIGHT },
++                    ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 30));
+   ModernUiEngineDrawTabs (
+     Ui,
+     DrawTabRect,
+@@ -1027,10 +1081,11 @@
+       );
+   }
+
+-  ModernUiDrawText (
++  ModernUiDrawTextFit (
+     Ui,
+     SCREEN_MARGIN + 8,
+     Y + 10,
++    Ui->Width - 2 * (SCREEN_MARGIN + 8),
+     HelpText,
+     (Focus == SetupFocusNav) ? Theme->AccentYellow : Theme->Text,
+     HelpBackground
+@@ -1100,23 +1155,34 @@
+   IN SETUP_PAGE                Page
+   )
+ {
+-  CHAR16  Hierarchy[96];
++  CHAR16         Hierarchy[96];
++  CONST CHAR16   *Hint;
++  UINTN          Y;
++  UINTN          Width;
++  UINTN          HintWidth;
+
++  Y = TOP_BAR_HEIGHT + TAB_BAR_HEIGHT;
++  Width = Ui->Width - 2 * SCREEN_MARGIN;
++  ModernUiFillRect (Ui, (MODERN_UI_RECT){ 0, Y, Ui->Width, PAGE_TITLE_HEIGHT },
++                    ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 50));
+   ModernSetupBuildPageHierarchy (Page, Hierarchy, sizeof (Hierarchy));
+   ModernSetupDrawSecondaryNav (Ui, Theme, Page);
+-  if (!ModernSetupSecondaryNavCanFit (Ui) && (Ui->Width >= 400) &&
+-      (ModernSetupGetTopLevelPage (Page) == PageDevices)) {
+-    ModernUiFillRect (Ui, (MODERN_UI_RECT){ Ui->Width - 200, TOP_BAR_HEIGHT + TAB_BAR_HEIGHT + 8, 176, 28 }, Theme->SelectedBand);
+-    ModernUiDrawText (Ui, Ui->Width - 192, TOP_BAR_HEIGHT + TAB_BAR_HEIGHT + 14,
+-      (Page == PageCatalog) ? ModernSetupCatalogUi (L"< Platform", L"< 平台") : ModernSetupCatalogUi (L"Setting Catalog >", L"配置目录 >"), Theme->AccentYellow, Theme->SelectedBand);
++  if (!ModernSetupSecondaryNavCanFit (Ui) && (ModernSetupGetTopLevelPage (Page) == PageDevices)) {
++    Width -= 192;
++    ModernUiFillRect (Ui, (MODERN_UI_RECT){ Ui->Width - 200, Y + 8, 176, 28 }, Theme->SelectedBand);
++    ModernUiDrawTextFit (Ui, Ui->Width - 192, Y + 14, 160,
++      (Page == PageCatalog) ? ModernSetupCatalogUi (L"< Platform", L"< 平台") : ModernSetupCatalogUi (L"Setting Catalog >", L"配置目录 >"),
++      Theme->AccentYellow, Theme->SelectedBand);
+   }
+-  if (Page == PageCatalog) {
+-    ModernUiDrawText (Ui, SCREEN_MARGIN, TOP_BAR_HEIGHT + TAB_BAR_HEIGHT + 12, ModernSetupCatalogUi (L"Universal Setting Catalog", L"通用配置目录"), Theme->Text, Theme->Background);
+-    ModernUiDrawText (Ui, SCREEN_MARGIN, TOP_BAR_HEIGHT + TAB_BAR_HEIGHT + 36, ModernSetupCatalogUi (L"Advanced > Setting Catalog", L"高级 > 配置目录"), Theme->AccentYellow, Theme->Background);
+-    ModernUiDrawText (Ui, SCREEN_MARGIN, TOP_BAR_HEIGHT + TAB_BAR_HEIGHT + 58, ModernSetupCatalogUi (L"English reference catalog | Unbound: N/A | No edits or submission", L"配置参考目录 | 未绑定：N/A | 不可编辑或提交"), Theme->MutedText, Theme->Background);
+-    return;
++
++  Hint = (Page == PageDashboard) ? MODERN_SETUP_BUILD_STAMP : ModernUiGetString (mPages[Page].Hint);
++  if ((Hint[0] == 0) || (StrStr (Hierarchy, Hint) != NULL)) {
++    Hint = L"";
+   }
+-  ModernUiDrawText (Ui, SCREEN_MARGIN, TOP_BAR_HEIGHT + TAB_BAR_HEIGHT + 12, ModernUiGetString (mPages[Page].Title), Theme->Text, Theme->Background);
+-  ModernUiDrawText (Ui, SCREEN_MARGIN, TOP_BAR_HEIGHT + TAB_BAR_HEIGHT + 36, Hierarchy, Theme->AccentYellow, Theme->Background);
+-  ModernUiDrawText (Ui, SCREEN_MARGIN, TOP_BAR_HEIGHT + TAB_BAR_HEIGHT + 58, ModernUiGetString (mPages[Page].Hint), Theme->MutedText, Theme->Background);
++  HintWidth = ModernUiMeasureText (Hint);
++  if ((HintWidth != 0) && (Ui->Width >= 920) && (HintWidth + ModernUiMeasureText (Hierarchy) + 48 < Width)) {
++    ModernUiDrawText (Ui, SCREEN_MARGIN + Width - HintWidth, Y + 14, Hint, Theme->MutedText, Theme->Background);
++    Width -= HintWidth + 32;
++  }
++  ModernUiDrawTextFit (Ui, SCREEN_MARGIN, Y + 14, Width, Hierarchy, Theme->AccentYellow, Theme->Background);
+ }
 --- a/Application/ModernSetupApp/ModernSetupAppDashboard.c
 +++ b/Application/ModernSetupApp/ModernSetupAppDashboard.c
-@@ -90,7 +90,7 @@
+@@ -22,29 +22,6 @@
+   IN MODERN_SETUP_PROVIDER_HEALTH_STATE  State
+   );
+
+-STATIC
+-CONST CHAR16 *
+-DashboardEnterActionText (
+-  VOID
+-  );
+-
+-//
+-// Category header shown above the Quick Access cards, indexed by card index.
+-// Cards that belong to the same category repeat the same label id so a category
+-// that wraps across a grid row still shows its header at the wrapped row start
+-// instead of leaving an orphaned, header-less card.
+-//
+-STATIC CONST MODERN_UI_STRING_ID  mDashboardCardGroupLabel[DASHBOARD_QUICK_CARD_COUNT] = {
+-  ModernUiStringPageExit,               // 0  Continue boot (Exit group)
+-  ModernUiStringGroupBootDevices,       // 1  Boot options
+-  ModernUiStringGroupBootDevices,       // 2  Devices
+-  ModernUiStringGroupPlatformHealth,    // 3  Provider status
+-  ModernUiStringGroupPlatformHealth,    // 4  Firmware
+-  ModernUiStringGroupPowerPerformance,  // 5  Power
+-  ModernUiStringGroupPowerPerformance,  // 6  Performance
+-  ModernUiStringGroupManagement         // 7  Assets / management
+-};
+-
+ /**
+   Draw one dashboard label/value row.
+
+@@ -90,11 +67,11 @@
    }
 
    Background = ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 30);
 -  LabelWidth = (Width > 240) ? 180 : (Width / 2);
-+  LabelWidth = MIN (180, Width * 2 / 5);
++  LabelWidth = MIN (160, Width / 3);
    ValueX     = X + LabelWidth;
    ModernUiDrawTextFit (Ui, X, Y, LabelWidth - 8, Label, Theme->MutedText, Background);
    ModernUiDrawTextFit (Ui, ValueX, Y, (Width > LabelWidth) ? (Width - LabelWidth) : Width, Value, Theme->Text, Background);
-@@ -397,7 +397,7 @@
+-  return Y + DASHBOARD_INFO_ROW_STEP;
++  return Y + ((Ui->Height < 600) ? 26 : DASHBOARD_INFO_ROW_STEP);
+ }
+
+ /**
+@@ -119,7 +96,7 @@
+   EFI_GRAPHICS_OUTPUT_BLT_PIXEL  PanelColor;
+
+   PanelColor = ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 30);
+-  ModernSetupDrawHomeSurface (Ui, Rect, PanelColor, 140);
++  ModernSetupDrawHomeSurface (Ui, Rect, PanelColor, 198);
+   ModernUiStrokeRect (Ui, Rect, Theme->Border);
+   ModernUiFillRect (
+     Ui,
+@@ -155,84 +132,40 @@
+   )
+ {
+   EFI_GRAPHICS_OUTPUT_BLT_PIXEL  TileColor;
++  UINTN                         Left;
++  UINTN                         Width;
++  UINTN                         Lines;
++  UINTN                         Y;
++  UINTN                         Step;
+
+-  if ((Rect.Width < 40) || (Rect.Height < 24)) {
+-    return;
+-  }
+-
+-  TileColor = Selected ?
+-              ModernUiBlendColor (Theme->SelectedBand, Theme->BackgroundBlack, 42) :
+-              ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 24);
+-  ModernSetupDrawHomeSurface (Ui, Rect, TileColor, Selected ? 180 : 150);
+-  ModernUiStrokeRect (Ui, Rect, Selected ? Theme->PopupBorder : Theme->Border);
++  TileColor = Selected ? ModernUiBlendColor (Theme->SelectedBand, Theme->BackgroundBlack, 26) :
++                         ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 22);
++  ModernSetupDrawHomeSurface (Ui, Rect, TileColor, Selected ? 246 : 211);
++  ModernUiStrokeRect (Ui, Rect, Selected ? Theme->AccentYellow : Theme->Border);
+   if (Selected) {
+-    ModernUiFillRect (Ui, (MODERN_UI_RECT){ Rect.X, Rect.Y, Rect.Width, 2 }, Theme->GlowOrange);
+-    ModernUiFillRect (Ui, (MODERN_UI_RECT){ Rect.X, Rect.Y + Rect.Height - 3, Rect.Width, 2 }, Theme->AccentOrange);
+-  } else {
+-    //
+-    // Subtle raised-card depth: a faint inner highlight on the top edge and a
+-    // soft shadow hairline on the bottom edge lift each tile off the section
+-    // panel without adding a hard outline.
+-    //
+-    ModernUiFillRect (Ui, (MODERN_UI_RECT){ Rect.X + 1, Rect.Y + 1, (Rect.Width > 2) ? (Rect.Width - 2) : 1, 1 }, ModernUiBlendColor (TileColor, Theme->Text, 10));
+-    ModernUiFillRect (Ui, (MODERN_UI_RECT){ Rect.X + 1, Rect.Y + Rect.Height - 2, (Rect.Width > 2) ? (Rect.Width - 2) : 1, 1 }, ModernUiBlendColor (TileColor, Theme->BackgroundBlack, 55));
++    ModernUiFillRect (Ui, (MODERN_UI_RECT){ Rect.X, Rect.Y, 4, Rect.Height }, Theme->AccentYellow);
+   }
+
+-  ModernUiFillRect (Ui, (MODERN_UI_RECT){ Rect.X, Rect.Y, Selected ? 7 : 4, Rect.Height }, (Emphasis || Selected) ? Theme->AccentYellow : Theme->AccentSoft);
+-  ModernUiDrawTextFit (Ui, Rect.X + 18, Rect.Y + 8, (Rect.Width >= 160) ? (Rect.Width - 92) : (Rect.Width - 36), Title, Theme->MutedText, TileColor);
+-  if (Rect.Width >= 160) {
+-    ModernUiDrawTextFit (Ui, Rect.X + Rect.Width - 66, Rect.Y + 8, 48, DashboardEnterActionText (), Selected ? Theme->AccentYellow : Theme->MutedText, TileColor);
++  Left = Rect.Width >= 200 ? 20 : 12;
++  Width = Rect.Width - 2 * Left;
++  Lines = (Rect.Height >= 62) ? 2 : 1;
++  if ((Rect.Height >= 98) && (Detail != NULL) && (ModernUiMeasureText (Detail) <= Width)) {
++    Lines = 3;
+   }
+-  if (Rect.Height >= DASHBOARD_QUICK_VALUE_MIN_HEIGHT) {
+-    ModernUiDrawTextFit (
+-      Ui,
+-      Rect.X + 18,
+-      Rect.Y + ((Rect.Height >= 58) ? 36 : 26),
+-      Rect.Width - 36,
+-      Value,
+-      (Emphasis || Selected) ? Theme->AccentYellow : Theme->Text,
+-      TileColor
+-      );
++  Step = MIN (32, Rect.Height / Lines);
++  Y = Rect.Y + (Rect.Height - ((Lines - 1) * Step + 18)) / 2;
++  ModernUiDrawTextFit (Ui, Rect.X + Left, Y, Width, Title,
++                       Selected ? Theme->AccentYellow : Theme->Text, TileColor);
++  if (Lines >= 2) {
++    ModernUiDrawTextFit (Ui, Rect.X + Left, Y + Step, Width, Value,
++                         Emphasis ? Theme->AccentYellow : Theme->MutedText, TileColor);
+   }
+-
+-  if ((Detail != NULL) && (Rect.Height >= 82)) {
+-    ModernUiDrawTextFit (Ui, Rect.X + 18, Rect.Y + 64, Rect.Width - 36, Detail, Theme->MutedText, TileColor);
++  if (Lines == 3) {
++    ModernUiDrawTextFit (Ui, Rect.X + Left, Y + 2 * Step, Width, Detail, Theme->MutedText, TileColor);
+   }
+ }
+
+ /**
+-  Draw a lightweight group label above one Dashboard Quick Access card.
+-
+-  @param[in] Ui     Initialized render context. Must not be NULL.
+-  @param[in] Theme  Theme token table. Must not be NULL.
+-  @param[in] Rect   Card rectangle in pixels.
+-  @param[in] Label  Group label text. Must not be NULL.
+-**/
+-STATIC
+-VOID
+-DrawDashboardQuickGroupLabel (
+-  IN MODERN_UI_RENDER_CONTEXT  *Ui,
+-  IN CONST MODERN_UI_THEME     *Theme,
+-  IN MODERN_UI_RECT            Rect,
+-  IN CONST CHAR16              *Label
+-  )
+-{
+-  if ((Rect.Width < 40) || (Rect.Y < 24)) {
+-    return;
+-  }
+-
+-  ModernUiDrawTextFit (
+-    Ui,
+-    Rect.X + 4,
+-    Rect.Y - DASHBOARD_QUICK_GROUP_LABEL_OFFSET,
+-    Rect.Width - 8,
+-    Label,
+-    Theme->WarningText,
+-    ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 30)
+-    );
+-}
+-
+-/**
+   Return stable present/absent display text for Dashboard details.
+
+   @param[in] Present  TRUE when a read-only capability was detected.
+@@ -288,7 +221,7 @@
+       case ModernSetupProviderHealthReady:
+         return L"就绪";
+       case ModernSetupProviderHealthDegraded:
+-        return L"退化";
++        return L"部分可用";
+       case ModernSetupProviderHealthNotReady:
+       default:
+         return L"未就绪";
+@@ -299,20 +232,6 @@
+ }
+
+ /**
+-  Return compact Dashboard action hint text for card action lanes.
+-
+-  @return Non-NULL display text.
+-**/
+-STATIC
+-CONST CHAR16 *
+-DashboardEnterActionText (
+-  VOID
+-  )
+-{
+-  return DashboardUseZh () ? L"回车" : L"Enter";
+-}
+-
+-/**
+   Return TRUE when at least one capability in a small card category is detected.
+
+   @param[in] First   First capability state.
+@@ -372,22 +291,17 @@
+   MODERN_UI_RECT  Content;
+   MODERN_UI_RECT  SystemPanel;
+   MODERN_UI_RECT  MonitorPanel;
+-  MODERN_UI_RECT  QuickPanel;
+   MODERN_UI_RECT  QuickCard;
+   MODERN_SETUP_DASHBOARD_QUICK_GRID  Grid;
+   UINTN           MonitorWidth;
+   UINTN           CardIndex;
+-  UINTN           CardX;
+-  UINTN           CardY;
+   UINTN           TopHeight;
+-  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  PanelBackground;
+   MODERN_SETUP_PROVIDER_SNAPSHOT        Providers;
+   MODERN_SETUP_PROVIDER_HEALTH_SUMMARY  ProviderHealth;
+   BOOLEAN                              Zh;
+
+   Content = ModernSetupDashboardContentRect (Ui);
+   Zh = DashboardUseZh ();
+-  PanelBackground = ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 30);
+   UnicodeSPrint (Resolution, sizeof (Resolution), L"%u x %u", Ui->Width, Ui->Height);
+   UnicodeSPrint (BootCount, sizeof (BootCount), ModernUiGetString (ModernUiStringBootCountFormat), ModernSetupGetBootCount ());
+   UnicodeSPrint (DeviceCount, sizeof (DeviceCount), ModernUiGetString (ModernUiStringBootCountFormat), ModernSetupGetVisibleDeviceCount ());
+@@ -397,7 +311,7 @@
    if (Providers.Platform.MemoryDetail[0] != L'\0') {
      UnicodeSPrint (MemoryText, sizeof (MemoryText), L"%lu MB (%s)", Providers.Platform.MemorySizeMb, Providers.Platform.MemoryDetail);
    } else {
@@ -143,41 +1028,155 @@
    }
    UnicodeSPrint (ArchitectureText, sizeof (ArchitectureText), L"%s", Providers.Platform.Architecture);
    UnicodeSPrint (
-@@ -517,26 +517,23 @@
-     //
-     UINTN  RowY;
+@@ -411,17 +325,20 @@
+   if (ProviderHealth.State == ModernSetupProviderHealthReady) {
+     UnicodeSPrint (ProviderIssueText, sizeof (ProviderIssueText), Zh ? L"已就绪" : L"All providers ready");
+   } else {
+-    UnicodeSPrint (ProviderIssueText, sizeof (ProviderIssueText), Zh ? L"%s 不可用" : L"%s unavailable", ProviderHealth.FirstIssueName);
++    UnicodeSPrint (ProviderIssueText, sizeof (ProviderIssueText), Zh ? L"%s 不可用" : L"%s unavailable",
++                  Zh && (StrCmp (ProviderHealth.FirstIssueName, L"Hardware Health") == 0) ? L"温度传感器" : ProviderHealth.FirstIssueName);
+   }
+   UnicodeSPrint (ProviderDetailText, sizeof (ProviderDetailText), Zh ? L"%u/%u 就绪, N/A %u" : L"Coverage %u/%u, unavailable %u", ProviderHealth.ReadyProviders, ProviderHealth.TotalProviders, ProviderHealth.UnavailableProviders);
+   UnicodeSPrint (FirmwareValueText, sizeof (FirmwareValueText), L"%s %s", Providers.Firmware.Vendor, Providers.Firmware.Revision);
+   UnicodeSPrint (
+     FirmwareDetailText,
+     sizeof (FirmwareDetailText),
+-      L"Capsule runtime: %s",
++      Zh ? L"固件更新 %s" : L"Capsule runtime %s",
+     DashboardPresenceText (Providers.Firmware.CapsuleRuntimeServices)
+     );
+-  UnicodeSPrint (PowerValueText, sizeof (PowerValueText), L"%s", Providers.Power.ChassisThermalState);
++  UnicodeSPrint (PowerValueText, sizeof (PowerValueText), L"%s",
++                 Zh && (StrCmp (Providers.Power.ChassisThermalState, L"Unknown") == 0) ?
++                 L"暂无读数" : Providers.Power.ChassisThermalState);
+   if (!EFI_ERROR (Providers.HardwareHealthStatus) && (Providers.HardwareHealth.SensorCount > 0)) {
+     UnicodeSPrint (
+       PowerDetailText,
+@@ -491,90 +408,49 @@
+     Zh ? L"只读; 原生管理" : L"Read-only; native owns policy"
+     );
 
+-  TopHeight   = (mModernSetupPreferences.DashboardDensity == ModernUiDashboardDensityCompact) ?
+-                ((Content.Height >= 460) ? 236 : 204) : ((Content.Height >= 460) ? 300 : 232);
+-  MonitorWidth = (Content.Width >= 760) ? ((Content.Width * 31) / 100) : 0;
+-  if ((MonitorWidth > 0) && (Content.Width > (MonitorWidth + CARD_GAP))) {
+-    SystemPanel  = (MODERN_UI_RECT){ Content.X, Content.Y, Content.Width - MonitorWidth - CARD_GAP, TopHeight };
+-    MonitorPanel = (MODERN_UI_RECT){ SystemPanel.X + SystemPanel.Width + CARD_GAP, Content.Y, MonitorWidth, TopHeight };
+-  } else {
+-    SystemPanel  = (MODERN_UI_RECT){ Content.X, Content.Y, Content.Width, TopHeight };
+-    MonitorPanel = (MODERN_UI_RECT){ 0, 0, 0, 0 };
++  ModernSetupGetDashboardQuickGrid (Ui, mModernSetupPreferences.DashboardDensity, &Grid);
++  TopHeight = Grid.Visible ? Grid.Panel.Y - Content.Y - Grid.CardGap : Content.Height;
++  MonitorWidth = (Content.Width >= 752) ? Content.Width * 38 / 100 : 0;
++  SystemPanel = (MODERN_UI_RECT){ Content.X, Content.Y, Content.Width, TopHeight };
++  if (MonitorWidth > 0) {
++    SystemPanel.Width -= MonitorWidth + CARD_GAP;
+   }
+-
+-  if (!ModernSetupGetDashboardQuickGrid (Ui, mModernSetupPreferences.DashboardDensity, &Grid)) {
+-    QuickPanel = (MODERN_UI_RECT){ 0, 0, 0, 0 };
+-  } else {
+-    QuickPanel = Grid.Panel;
++  DrawDashboardSection (Ui, Theme, SystemPanel, Zh ? L"系统信息" : L"System information", TRUE);
++  UINTN RowY = SystemPanel.Y + ((TopHeight > 254) ? 64 : 46);
++  UINTN X = SystemPanel.X + 20;
++  UINTN Width = SystemPanel.Width - 40;
++  RowY = DrawDashboardInfoRow (Ui, Theme, X, RowY, Width, Zh ? L"平台" : L"Platform", Providers.Platform.Platform);
++  RowY = DrawDashboardInfoRow (Ui, Theme, X, RowY, Width, L"CPU", Providers.Platform.Processor);
++  RowY = DrawDashboardInfoRow (Ui, Theme, X, RowY, Width, Zh ? L"可用内存" : L"Memory", MemoryText);
++  RowY = DrawDashboardInfoRow (Ui, Theme, X, RowY, Width, ModernUiGetString (ModernUiStringBootMode), Providers.Platform.BootMode);
++  if (RowY + 26 <= Content.Y + TopHeight) {
++    RowY = DrawDashboardInfoRow (Ui, Theme, X, RowY, Width, ModernUiGetString (ModernUiStringFirmwareVendor), Providers.Platform.FirmwareVendor);
+   }
+-  DrawDashboardSection (Ui, Theme, SystemPanel, Zh ? L"系统状态" : L"System Information", TRUE);
+-  ModernUiDrawFocusFrame (Ui, SystemPanel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
+-  {
+-    //
+-    // Flow the system-status rows: each row advances the running Y, and rows
+-    // whose provider value is a placeholder ("N/A") collapse instead of leaving
+-    // a labelled blank, so the card reads clean.
+-    //
+-    UINTN  RowY;
+-
 -    RowY = SystemPanel.Y + 58;
 -    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringFirmwareVendor), Providers.Platform.FirmwareVendor);
 -    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringFirmwareRevision), Providers.Platform.FirmwareRevision);
-+    RowY = SystemPanel.Y + 55;
-     RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, Zh ? L"平台" : L"Platform", Providers.Platform.Platform);
-     RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, L"CPU", Providers.Platform.Processor);
+-    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, Zh ? L"平台" : L"Platform", Providers.Platform.Platform);
+-    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, L"CPU", Providers.Platform.Processor);
 -    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringFormFactor), Providers.Platform.FormFactor);
-+    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, Zh ? L"内存" : L"Memory", MemoryText);
-     RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringBootMode), Providers.Platform.BootMode);
+-    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringBootMode), Providers.Platform.BootMode);
 -    RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, Zh ? L"内存" : L"Memory", MemoryText);
 -    if (TopHeight >= 260) {
 -      RowY = DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringDisplay), Resolution);
-+    if (RowY + 20 < SystemPanel.Y + TopHeight) {
-+      DrawDashboardInfoRow (Ui, Theme, SystemPanel.X + 22, RowY, SystemPanel.Width - 44, ModernUiGetString (ModernUiStringFirmwareVendor), Providers.Platform.FirmwareVendor);
-     }
+-    }
++  if (RowY + 26 <= Content.Y + TopHeight) {
++    DrawDashboardInfoRow (Ui, Theme, X, RowY, Width, Zh ? L"安全启动" : L"Secure Boot", SecurityText);
    }
 
-   if (MonitorPanel.Width > 0) {
-     DrawDashboardSection (Ui, Theme, MonitorPanel, Zh ? L"平台健康" : L"Hardware Monitor", FALSE);
-     ModernUiDrawText (Ui, MonitorPanel.X + 22, MonitorPanel.Y + 58, L"CPU", Theme->WarningText, PanelBackground);
+-  if (MonitorPanel.Width > 0) {
+-    DrawDashboardSection (Ui, Theme, MonitorPanel, Zh ? L"平台健康" : L"Hardware Monitor", FALSE);
+-    ModernUiDrawText (Ui, MonitorPanel.X + 22, MonitorPanel.Y + 58, L"CPU", Theme->WarningText, PanelBackground);
 -    DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 88, MonitorPanel.Width - 44, Zh ? L"Arch" : L"Architecture", ArchitectureText);
 -    DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 120, MonitorPanel.Width - 44, Zh ? L"Provider" : L"Provider", L"UEFI");
-+    DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 88, MonitorPanel.Width - 44, Zh ? L"架构" : L"Architecture", ArchitectureText);
-+    DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 120, MonitorPanel.Width - 44, Zh ? L"输出" : L"Display", Resolution);
-     ModernUiFillRect (Ui, (MODERN_UI_RECT){ MonitorPanel.X + 22, MonitorPanel.Y + 154, MonitorPanel.Width - 44, 1 }, Theme->Border);
+-    ModernUiFillRect (Ui, (MODERN_UI_RECT){ MonitorPanel.X + 22, MonitorPanel.Y + 154, MonitorPanel.Width - 44, 1 }, Theme->Border);
 -    ModernUiDrawText (Ui, MonitorPanel.X + 22, MonitorPanel.Y + 178, Zh ? L"Provider状态" : L"Providers", Theme->WarningText, PanelBackground);
-+    ModernUiDrawText (Ui, MonitorPanel.X + 22, MonitorPanel.Y + 178, Zh ? L"固件服务" : L"Firmware services", Theme->WarningText, PanelBackground);
-     DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 208, MonitorPanel.Width - 44, Zh ? L"健康" : L"Health", DashboardProviderHealthText (ProviderHealth.State));
-     if (TopHeight >= 270) {
-       DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 240, MonitorPanel.Width - 44, Zh ? L"状态" : L"Coverage", ProviderCountText);
-@@ -583,7 +580,7 @@
+-    DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 208, MonitorPanel.Width - 44, Zh ? L"健康" : L"Health", DashboardProviderHealthText (ProviderHealth.State));
+-    if (TopHeight >= 270) {
+-      DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 240, MonitorPanel.Width - 44, Zh ? L"状态" : L"Coverage", ProviderCountText);
++  if (MonitorWidth > 0) {
++    MonitorPanel = (MODERN_UI_RECT){ SystemPanel.X + SystemPanel.Width + CARD_GAP, Content.Y, MonitorWidth, TopHeight };
++    DrawDashboardSection (Ui, Theme, MonitorPanel, Zh ? L"平台状态" : L"Platform status", FALSE);
++    RowY = MonitorPanel.Y + ((TopHeight > 254) ? 64 : 46);
++    X = MonitorPanel.X + 20;
++    Width = MonitorWidth - 40;
++    RowY = DrawDashboardInfoRow (Ui, Theme, X, RowY, Width, Zh ? L"架构" : L"Architecture", ArchitectureText);
++    RowY = DrawDashboardInfoRow (Ui, Theme, X, RowY, Width, Zh ? L"显示" : L"Display", Resolution);
++    RowY = DrawDashboardInfoRow (Ui, Theme, X, RowY, Width, Zh ? L"服务" : L"Services", ProviderCountText);
++    RowY = DrawDashboardInfoRow (Ui, Theme, X, RowY, Width, Zh ? L"状态" : L"Status", DashboardProviderHealthText (ProviderHealth.State));
++    if (RowY + 26 <= Content.Y + TopHeight) {
++      DrawDashboardInfoRow (Ui, Theme, X, RowY, Width, Zh ? L"检测" : L"Checks", ProviderIssueText);
+     }
+-    if (TopHeight >= 300) {
+-      DrawDashboardInfoRow (Ui, Theme, MonitorPanel.X + 22, MonitorPanel.Y + 272, MonitorPanel.Width - 44, Zh ? L"问题" : L"First issue", ProviderIssueText);
+-    }
+   }
+
+   if (Grid.Visible) {
+-    // Preserve card structure and readable text, with pristine-art surfaces.
+-    DrawDashboardSection (
+-      Ui, Theme,
+-      HasBackground ? (MODERN_UI_RECT){ QuickPanel.X, QuickPanel.Y, QuickPanel.Width, 48 } : QuickPanel,
+-      ModernUiGetString (ModernUiStringSetupCategories), FALSE
+-      );
+-
+-    for (CardIndex = 0; CardIndex < ModernSetupDashboardVisibleQuickCardCount (); CardIndex++) {
+-      CardX     = QuickPanel.X + 20 + ((CardIndex % Grid.CardsPerRow) * (Grid.CardWidth + Grid.CardGap));
+-      CardY     = QuickPanel.Y + Grid.CardTop + ((CardIndex / Grid.CardsPerRow) * (Grid.CardHeight + Grid.CardGap));
+-      QuickCard = (MODERN_UI_RECT){ CardX, CardY, Grid.CardWidth, Grid.CardHeight };
+-      //
+-      // Draw the category header above a card when it is the first card of its
+-      // category or when it starts a grid row. The row-start case keeps a
+-      // category that wraps across the row boundary (e.g. Platform Health when
+-      // it spans the last column of one row and the first column of the next)
+-      // from leaving a header-less card stranded under a neighbouring column.
+-      //
+-      if ((CardIndex == 0) ||
+-          (mDashboardCardGroupLabel[CardIndex] != mDashboardCardGroupLabel[CardIndex - 1]) ||
+-          ((Grid.CardsPerRow > 0) && ((CardIndex % Grid.CardsPerRow) == 0)))
+-      {
+-        DrawDashboardQuickGroupLabel (Ui, Theme, QuickCard, ModernUiGetString (mDashboardCardGroupLabel[CardIndex]));
+-      }
+-
++    for (CardIndex = 0; CardIndex < Grid.CardCount; CardIndex++) {
++      QuickCard = ModernSetupDashboardCardRect (&Grid, CardIndex);
+       switch (CardIndex) {
+         case MODERN_SETUP_DASHBOARD_CONTINUE_CARD:
+-          DrawDashboardTile (Ui, Theme, QuickCard, ModernUiGetString (ModernUiStringExitContinue), Zh ? L"继续启动" : L"Continue boot flow", Zh ? L"原生Continue" : L"Same as native Continue", TRUE, (BOOLEAN)((Focus == SetupFocusContent) && (Selection == CardIndex)));
++          DrawDashboardTile (Ui, Theme, QuickCard, ModernUiGetString (ModernUiStringExitContinue), Zh ? L"按默认顺序" : L"Default boot order", NULL, TRUE, (BOOLEAN)((Focus == SetupFocusContent) && (Selection == CardIndex)));
+           break;
+         case 1:
+           DrawDashboardTile (Ui, Theme, QuickCard, ModernUiGetString (ModernUiStringBootOptions), BootCount, BootDetailText, TRUE, (BOOLEAN)((Focus == SetupFocusContent) && (Selection == CardIndex)));
+@@ -583,7 +459,7 @@
            DrawDashboardTile (Ui, Theme, QuickCard, ModernUiGetString (ModernUiStringPageDevices), DeviceCount, DeviceDetailText, TRUE, (BOOLEAN)((Focus == SetupFocusContent) && (Selection == CardIndex)));
            break;
          case 3:
@@ -186,38 +1185,258 @@
            break;
          case 4:
            DrawDashboardTile (Ui, Theme, QuickCard, ModernUiGetString (ModernUiStringPageFirmware), FirmwareValueText, FirmwareDetailText, (BOOLEAN)!EFI_ERROR (Providers.FirmwareStatus), (BOOLEAN)((Focus == SetupFocusContent) && (Selection == CardIndex)));
+@@ -601,5 +477,4 @@
+       }
+     }
+   }
+-  ModernSetupReleaseHomeBackground ();
+ }
 --- a/Application/ModernSetupApp/ModernSetupAppPages.c
 +++ b/Application/ModernSetupApp/ModernSetupAppPages.c
-@@ -315,7 +315,7 @@
-     Ui,
-     Layout.RowX,
-     Layout.Panel.Y + 20,
--    L"Uses the UEFI boot list. Enter boots; N/C set or clear BootNext.",
-+    ModernSetupCatalogUi (L"Uses the UEFI boot list. Enter boots; N/C set or clear BootNext.", L"回车启动所选项，N 设置一次性启动，C 清除。"),
-     Theme->MutedText,
-     Theme->Surface
-     );
-@@ -324,7 +324,7 @@
-     Layout.RowX,
-     Layout.Panel.Y + 38,
-     Layout.RowWidth,
--    L"Default Boot#### rows move with +/-. Advanced policy edits stay in Native Boot Tools.",
-+    ModernSetupCatalogUi (L"Default Boot#### rows move with +/-. Advanced policy edits stay in Native Boot Tools.", L"+ / - 调整启动顺序。添加启动项或从文件启动，请进入启动维护。"),
-     Theme->MutedText,
-     Theme->Surface
-     );
-@@ -351,7 +351,7 @@
+@@ -56,7 +56,7 @@
+   }
 
-   for (Index = 0; (Index < BootOptionCount) && (Index < MAX_BOOT_ROWS) && ((Index + MODERN_SETUP_NATIVE_BOOT_TOOLS_ROW_COUNT) < Layout.MaxVisibleRows); Index++) {
-     Y           = Layout.FirstRowY + (Index * Layout.RowStride);
+   Background = ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 30);
+-  LabelWidth = (Width > 240) ? 180 : (Width / 2);
++  LabelWidth = MIN (180, Width * 2 / 5);
+   ValueX     = X + LabelWidth;
+   ModernUiDrawTextFit (Ui, X, Y, LabelWidth - 8, Label, Theme->MutedText, Background);
+   ModernUiDrawTextFit (Ui, ValueX, Y, (Width > LabelWidth) ? (Width - LabelWidth) : Width, Value, Theme->Text, Background);
+@@ -114,7 +114,7 @@
+     Rect.X + 18,
+     Rect.Y + 38,
+     Rect.Width - 36,
+-    L"Read-only provider summary. N/A means this platform did not report that capability.",
++    ModernSetupCatalogUi (L"Read only. N/A means the platform did not report a value.", L"只读信息。N/A 表示平台未提供数据。"),
+     Theme->MutedText,
+     Background
+     );
+@@ -222,53 +222,100 @@
+   IN UINTN                     RowCount
+   )
+ {
+-  MODERN_SETUP_PAGE_LIST_LAYOUT  Layout;
+-  UINTN                          Index;
+-  UINTN                          RowY;
+-  UINTN                          VisibleRows;
+-  UINTN                          HeaderStep;
++  MODERN_UI_RECT  Panel;
++  UINTN           Index;
++  UINTN           Headings;
++  UINTN           Top;
++  UINTN           Rows;
++  UINTN           ColumnWidth;
++  UINTN           Stride;
++  UINTN           X;
++  UINTN           Y;
+
+-  if (!ModernSetupGetPageListLayout (Ui, mModernSetupPreferences.DashboardDensity, RowCount, FALSE, &Layout)) {
+-    Layout.Panel = ModernSetupContentRect (Ui);
+-    DrawProviderSummarySection (Ui, Theme, Layout.Panel, Section, TRUE);
+-    ModernUiDrawFocusFrame (Ui, Layout.Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
++  Panel = ModernSetupContentRect (Ui);
++  DrawProviderSummarySection (Ui, Theme, Panel, Section, TRUE);
++  ModernUiDrawFocusFrame (Ui, Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
++  if ((RowCount == 0) || (Panel.Height < 96) || (Panel.Width < 96)) {
+     return;
+   }
+
+-  RowY        = Layout.FirstRowY;
+-  VisibleRows = 0;
+-  HeaderStep  = 20;
+-
+-  DrawProviderSummarySection (Ui, Theme, Layout.Panel, Section, TRUE);
+-  DrawProviderSummaryPageHint (Ui, Theme, Layout.Panel);
+-  ModernUiDrawFocusFrame (Ui, Layout.Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
+-
+-  for (Index = 0; (Index < RowCount) && (VisibleRows < Layout.MaxVisibleRows); Index++) {
+-    if ((Groups != NULL) && (Groups[Index] != NULL)) {
+-      if ((RowY + HeaderStep) > (Layout.Panel.Y + Layout.Panel.Height)) {
+-        break;
+-      }
+-
+-      DrawProviderSubsectionHeader (Ui, Theme, Layout.RowX, RowY, Layout.RowWidth, Groups[Index]);
+-      RowY += HeaderStep;
++  // These read-only views have no scroll focus. Count their single-line
++  // values and group headings independently of the two-line boot entries.
++  Headings = 0;
++  for (Index = 0; Index < RowCount; ++Index) {
++    if ((Groups != NULL) && (Groups[Index] != NULL)) {
++      ++Headings;
+     }
++  }
++  Top = 64;
++  if (Panel.Height < Top + RowCount * 22 + 8) {
++    Top = 40;
++  } else {
++    DrawProviderSummaryPageHint (Ui, Theme, Panel);
++  }
++  if (Panel.Height < Top + (RowCount + Headings) * 24 + 8) {
++    Headings = 0;
++  }
+
+-    if ((RowY + Layout.RowHeight) > (Layout.Panel.Y + Layout.Panel.Height)) {
+-      break;
++  Rows = RowCount;
++  ColumnWidth = Panel.Width - 40;
++  if (Panel.Height < Top + RowCount * 22 + 8) {
++    Rows = (RowCount + 1) / 2;
++    ColumnWidth = (ColumnWidth - 16) / 2;
++  }
++  Stride = MIN (36, (Panel.Height - Top - 8) / (Rows + Headings));
++  X = Panel.X + 20;
++  Y = Panel.Y + Top;
++  for (Index = 0; Index < RowCount; ++Index) {
++    if (Index == Rows) {
++      X += ColumnWidth + 16;
++      Y = Panel.Y + Top;
+     }
++    if ((Headings != 0) && (Groups[Index] != NULL)) {
++      DrawProviderSubsectionHeader (Ui, Theme, X, Y, ColumnWidth, Groups[Index]);
++      Y += Stride;
++    }
++    DrawProviderSummaryInfoRow (Ui, Theme, X, Y, ColumnWidth, Labels[Index], Values[Index]);
++    Y += Stride;
++  }
++}
+
+-    DrawProviderSummaryInfoRow (
+-      Ui,
+-      Theme,
+-      Layout.RowX,
+-      RowY,
+-      Layout.RowWidth,
+-      Labels[Index],
+-      Values[Index]
+-      );
+-    RowY += Layout.RowStride;
+-    VisibleRows++;
++/** Paint non-overlapping title, optional detail, and right-aligned state. */
++STATIC
++VOID
++DrawEntry (
++  IN MODERN_UI_RENDER_CONTEXT       *Ui,
++  IN CONST MODERN_UI_THEME          *Theme,
++  IN CONST MODERN_SETUP_PAGE_LIST_LAYOUT *Layout,
++  IN UINTN                          Index,
++  IN BOOLEAN                        Selected,
++  IN CONST CHAR16                   *Title,
++  IN CONST CHAR16                   *Detail OPTIONAL,
++  IN CONST CHAR16                   *State
++  )
++{
++  UINTN Left = Layout->RowX + 14;
++  UINTN Top = Layout->FirstRowY + (Index - Layout->FirstIndex) * Layout->RowStride;
++  UINTN Width = Layout->RowWidth - 28;
++  UINTN StateWidth = MIN (Width * 2 / 5, ModernUiMeasureText (State));
++  UINTN TitleY = Top + (Layout->RowHeight - ((Detail == NULL) ? 18 : 40)) / 2;
++  UINTN StateY = Top + (Layout->RowHeight - 18) / 2;
++  MODERN_UI_RECT Row = { Layout->RowX, Top, Layout->RowWidth, Layout->RowHeight };
++  EFI_GRAPHICS_OUTPUT_BLT_PIXEL Background = Selected ? Theme->SelectedBand : Theme->Surface;
++
++  ModernUiFillRect (Ui, Row, Background);
++  if (Selected) {
++    ModernUiFillRect (Ui, (MODERN_UI_RECT){ Row.X, Top, 4, Row.Height }, Theme->AccentYellow);
++  } else {
++    ModernUiFillRect (Ui, (MODERN_UI_RECT){ Row.X, Top + Row.Height - 1, Row.Width, 1 }, Theme->Border);
+   }
++  Width -= StateWidth + 18;
++  ModernUiDrawTextFit (Ui, Left, TitleY, Width, Title, Theme->Text, Background);
++  if (Detail != NULL) {
++    ModernUiDrawTextFit (Ui, Left, TitleY + 22, Width, Detail, Theme->MutedText, Background);
++  }
++  ModernUiDrawTextFit (Ui, Left + Width + 18, StateY, StateWidth, State,
++                       Selected ? Theme->AccentYellow : Theme->MutedText, Background);
+ }
+
+ /**
+@@ -293,7 +340,6 @@
+   CONST MODERN_UI_BOOT_OPTION   *BootOptions;
+   UINTN                         BootOptionCount;
+   UINTN                         Index;
+-  UINTN                         Y;
+   CHAR16                        Line[160];
+   CHAR16                        Value[96];
+   UINT16                        BootNext;
+@@ -301,40 +347,22 @@
+   CONST CHAR16                  *State;
+   BOOLEAN                       IsSelected;
+   BOOLEAN                       IsDefaultBootCandidate;
+-  UINTN                         DetailWidth;
+-  MODERN_SETUP_PAGE_LIST_LAYOUT  Layout;
+-  MODERN_UI_ROW_MODEL           RowModel;
++  MODERN_SETUP_PAGE_LIST_LAYOUT Layout;
+
+-  if (!ModernSetupGetPageListLayout (Ui, mModernSetupPreferences.DashboardDensity, MAX_BOOT_ROWS + MODERN_SETUP_NATIVE_BOOT_TOOLS_ROW_COUNT, FALSE, &Layout)) {
+-    Layout.Panel = ModernSetupContentRect (Ui);
++  if (!ModernSetupGetPageListLayout (Ui, mModernSetupPreferences.DashboardDensity,
++           MAX_BOOT_ROWS + MODERN_SETUP_NATIVE_BOOT_TOOLS_ROW_COUNT, FALSE, &Layout)) {
++    return;
+   }
+
+   ModernUiDrawPanel (Ui, Layout.Panel, Theme);
+   ModernUiDrawFocusFrame (Ui, Layout.Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
+-  ModernUiDrawText (
+-    Ui,
+-    Layout.RowX,
+-    Layout.Panel.Y + 20,
+-    L"Uses the UEFI boot list. Enter boots; N/C set or clear BootNext.",
+-    Theme->MutedText,
+-    Theme->Surface
+-    );
+-  ModernUiDrawTextFit (
+-    Ui,
+-    Layout.RowX,
+-    Layout.Panel.Y + 38,
+-    Layout.RowWidth,
+-    L"Default Boot#### rows move with +/-. Advanced policy edits stay in Native Boot Tools.",
+-    Theme->MutedText,
+-    Theme->Surface
+-    );
+-
+-  BootNext        = 0;
+-  // Keep the second line out of EngineDrawRows' 300px value lane and 16px gap.
+-  // The engine uses this lane only above 396px; smoke guards these dimensions.
+-  DetailWidth = (Layout.RowWidth > 396) ?
+-                (Layout.RowWidth - 300 - 16 - Layout.HorizontalPad) :
+-                ((Layout.RowWidth > (Layout.HorizontalPad * 2)) ? (Layout.RowWidth - (Layout.HorizontalPad * 2)) : 0);
++  ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 11, Layout.RowWidth,
++    ModernSetupCatalogUi (L"Enter to boot    N to set BootNext    C to clear", L"回车启动    N 设为下次启动    C 清除"),
++    Theme->Text, Theme->Surface);
++  ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 35, Layout.RowWidth,
++    ModernSetupCatalogUi (L"+ / - to reorder    Boot Maintenance for files and options", L"+ / - 调整顺序    进入启动维护可添加启动项或从文件启动"),
++    Theme->MutedText, Theme->Surface);
++  BootNext = 0;
+   BootNextPresent = FALSE;
+   Status          = ModernUiBootDataGetBootNext (&BootNext, &BootNextPresent);
+   if (EFI_ERROR (Status)) {
+@@ -349,9 +377,17 @@
+     BootOptionCount = 0;
+   }
+
+-  for (Index = 0; (Index < BootOptionCount) && (Index < MAX_BOOT_ROWS) && ((Index + MODERN_SETUP_NATIVE_BOOT_TOOLS_ROW_COUNT) < Layout.MaxVisibleRows); Index++) {
+-    Y           = Layout.FirstRowY + (Index * Layout.RowStride);
 -    State                  = BootOptions[Index].Active ? L"On" : L"Off";
++  BootOptionCount = MIN (BootOptionCount, MAX_BOOT_ROWS);
++  ModernSetupPositionList (&Layout, BootOptionCount + MODERN_SETUP_NATIVE_BOOT_TOOLS_ROW_COUNT, Selected);
++  for (Index = Layout.FirstIndex; Index < Layout.FirstIndex + Layout.MaxVisibleRows; Index++) {
++    if (Index == BootOptionCount) {
++      DrawEntry (Ui, Theme, &Layout, Index, (BOOLEAN)((Focus == SetupFocusContent) && (Selected == Index)),
++        ModernSetupCatalogUi (L"Boot Maintenance", L"启动维护"),
++        ModernSetupCatalogUi (L"Boot options, drivers, consoles and files", L"启动项、驱动、控制台和启动文件"),
++        ModernSetupCatalogUi (L"Open >", L"打开 >"));
++      break;
++    }
 +    State                  = BootOptions[Index].Active ? ModernSetupCatalogUi (L"On", L"启用") : ModernSetupCatalogUi (L"Off", L"停用");
      IsSelected             = (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected));
      IsDefaultBootCandidate = ModernSetupBootOptionIsDefaultBootCandidate (&BootOptions[Index]);
      UnicodeSPrint (
-@@ -367,10 +367,10 @@
+@@ -365,63 +401,19 @@
+     UnicodeSPrint (
+       Value,
        sizeof (Value),
-       L"%s%s/%s%s%s",
+-      L"%s%s/%s%s%s",
++      L"%s%s / %s%s%s",
        State,
 -      BootOptions[Index].Hidden ? L"/Hid" : L"",
 +      BootOptions[Index].Hidden ? ModernSetupCatalogUi (L"/Hid", L" / 隐藏") : L"",
@@ -227,29 +1446,64 @@
 +      IsDefaultBootCandidate ? L"" : ModernSetupCatalogUi (L"/Next", L" / 手动"),
 +      (BootNextPresent && (BootNext == BootOptions[Index].OptionNumber)) ? ModernSetupCatalogUi (L"/BootNext", L" / 下次启动") : L""
        );
-     RowModel.Rect      = (MODERN_UI_RECT){ Layout.RowX, Y - 8, Layout.RowWidth, Layout.RowHeight - 8 };
-     RowModel.Prompt    = Line;
-@@ -395,8 +395,8 @@
-   Y = Layout.FirstRowY + (Index * Layout.RowStride);
-   IsSelected = (BOOLEAN)((Focus == SetupFocusContent) && ModernSetupBootSelectionIsNativeFallback (Selected, MIN (ModernSetupGetBootSelectableCount (), Layout.MaxVisibleRows)));
-   RowModel.Rect      = (MODERN_UI_RECT){ Layout.RowX, Y - 8, Layout.RowWidth, Layout.RowHeight - 8 };
+-    RowModel.Rect      = (MODERN_UI_RECT){ Layout.RowX, Y - 8, Layout.RowWidth, Layout.RowHeight - 8 };
+-    RowModel.Prompt    = Line;
+-    RowModel.Value     = Value;
+-    RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowNormal;
+-    RowModel.ValueType = ModernUiValueText;
+-    ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
+-    if (IsSelected) {
+-      ModernUiFillRect (Ui, (MODERN_UI_RECT){ RowModel.Rect.X + 4, RowModel.Rect.Y + 4, 4, RowModel.Rect.Height - 8 }, Theme->AccentYellow);
+-    }
+-    ModernUiDrawTextFit (
+-      Ui,
+-      Layout.RowX + Layout.HorizontalPad,
+-      Y + 18,
+-      DetailWidth,
+-      BootOptions[Index].FilePathSummary,
+-      Theme->MutedText,
+-      IsSelected ? Theme->SelectedBand : Theme->Surface
+-      );
++    DrawEntry (Ui, Theme, &Layout, Index, IsSelected, Line, BootOptions[Index].FilePathSummary, Value);
+   }
+-
+-  Y = Layout.FirstRowY + (Index * Layout.RowStride);
+-  IsSelected = (BOOLEAN)((Focus == SetupFocusContent) && ModernSetupBootSelectionIsNativeFallback (Selected, MIN (ModernSetupGetBootSelectableCount (), Layout.MaxVisibleRows)));
+-  RowModel.Rect      = (MODERN_UI_RECT){ Layout.RowX, Y - 8, Layout.RowWidth, Layout.RowHeight - 8 };
 -  RowModel.Prompt    = L"Native Boot Tools";
 -  RowModel.Value     = L"Open >";
-+  RowModel.Prompt    = ModernSetupCatalogUi (L"Native Boot Tools", L"启动维护");
-+  RowModel.Value     = ModernSetupCatalogUi (L"Open >", L"打开");
-   RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowNormal;
-   RowModel.ValueType = ModernUiValueText;
-   ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
-@@ -408,7 +408,7 @@
-     Layout.RowX + Layout.HorizontalPad,
-     Y + 18,
-     DetailWidth,
+-  RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowNormal;
+-  RowModel.ValueType = ModernUiValueText;
+-  ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
+-  if (IsSelected) {
+-    ModernUiFillRect (Ui, (MODERN_UI_RECT){ RowModel.Rect.X + 4, RowModel.Rect.Y + 4, 4, RowModel.Rect.Height - 8 }, Theme->AccentYellow);
+-  }
+-  ModernUiDrawTextFit (
+-    Ui,
+-    Layout.RowX + Layout.HorizontalPad,
+-    Y + 18,
+-    DetailWidth,
 -    L"Boot Maintenance; native boot picker if unavailable",
-+    ModernSetupCatalogUi (L"Boot Maintenance; native boot picker if unavailable", L"启动项、驱动、控制台和启动文件"),
-     Theme->MutedText,
-     IsSelected ? Theme->SelectedBand : Theme->Surface
-     );
-@@ -493,7 +493,7 @@
+-    Theme->MutedText,
+-    IsSelected ? Theme->SelectedBand : Theme->Surface
+-    );
+-
+   if (BootOptionCount == 0) {
+-    ModernUiDrawText (
+-      Ui,
+-      Layout.RowX,
+-      Y + Layout.RowStride,
+-      ModernUiGetString (ModernUiStringNoBootOptions),
+-      Theme->Warning,
+-      Theme->Surface
+-      );
++    ModernUiDrawTextFit (Ui, Layout.RowX, Layout.FirstRowY + Layout.RowStride,
++                         Layout.RowWidth, ModernUiGetString (ModernUiStringNoBootOptions),
++                         Theme->Warning, Theme->Surface);
+   }
+ }
+
+@@ -493,7 +485,7 @@
    )
  {
    if (Item == NULL) {
@@ -258,22 +1512,20 @@
    }
 
    if (Item->Policy.Unsupported) {
-@@ -513,10 +513,10 @@
+@@ -513,10 +505,10 @@
    }
 
    if (Item->Policy.ReadOnly) {
 -    return L"Preview-only; no edits here.";
--  }
--
--  return L"Preview-only; edits happen in native FormBrowser.";
 +    return ModernSetupCatalogUi (L"Preview-only; no edits here.", L"只读");
-+  }
-+
+   }
+
+-  return L"Preview-only; edits happen in native FormBrowser.";
 +  return ModernSetupCatalogUi (L"Preview-only; edits happen in native FormBrowser.", L"进入表单修改");
  }
 
  STATIC
-@@ -672,13 +672,13 @@
+@@ -672,34 +664,34 @@
    }
 
    Background = ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 30);
@@ -289,69 +1541,642 @@
      Theme->MutedText,
      Background
      );
-@@ -872,14 +872,14 @@
-     }
+
+   View = AllocateZeroPool (sizeof (*View));
+   if (View == NULL) {
+-    ModernUiDrawText (Ui, Rect.X + 18, Rect.Y + 76, L"Preview unavailable: out of resources.", Theme->Warning, Background);
+-    ModernUiDrawText (Ui, Rect.X + 18, Rect.Y + 100, L"Press Enter to open native FormBrowser.", Theme->MutedText, Background);
++    ModernUiDrawTextFit (Ui, Rect.X + 18, Rect.Y + 76, Rect.Width - 36, L"Preview unavailable: out of resources.", Theme->Warning, Background);
++    ModernUiDrawTextFit (Ui, Rect.X + 18, Rect.Y + 100, Rect.Width - 36, L"Press Enter to open native FormBrowser.", Theme->MutedText, Background);
+     return;
    }
+
+   Status = ModernUiHiiBridgeBuildView (View, &Entry->FormSetGuid, 1);
+   if (EFI_ERROR (Status)) {
+     ModernUiDrawTextFormatted (Ui, Rect.X + 18, Rect.Y + 76, Theme->Warning, Background, L"Preview unavailable: %r", Status);
+-    ModernUiDrawText (Ui, Rect.X + 18, Rect.Y + 100, L"Press Enter to open native FormBrowser.", Theme->MutedText, Background);
++    ModernUiDrawTextFit (Ui, Rect.X + 18, Rect.Y + 100, Rect.Width - 36, L"Press Enter to open native FormBrowser.", Theme->MutedText, Background);
+     goto Exit;
+   }
+
+   FormSet = HiiPreviewFindFormSet (View, Entry);
+   if (FormSet == NULL) {
+-    ModernUiDrawText (Ui, Rect.X + 18, Rect.Y + 76, L"No normalized preview for this formset; press Enter for native FormBrowser.", Theme->Warning, Background);
++    ModernUiDrawTextFit (Ui, Rect.X + 18, Rect.Y + 76, Rect.Width - 36, L"No normalized preview for this formset; press Enter for native FormBrowser.", Theme->Warning, Background);
+     goto Exit;
+   }
+
+@@ -750,7 +742,8 @@
+   UnicodeSPrint (
+     Summary,
+     sizeof (Summary),
+-    L"Shown %u. Native-only %u, fallback %u, unsupported %u.",
++    ModernSetupCatalogUi (L"Shown %u. Native-only %u, fallback %u, unsupported %u.",
++                          L"显示 %u 项    原生 %u    回退 %u    不支持 %u"),
+     ShownItems,
+     NativeOnlyItems,
+     FallbackItems,
+@@ -789,13 +782,18 @@
+         );
+     }
+
+-    DrawProviderSummaryInfoRow (Ui, Theme, Rect.X + 18, RowY, Rect.Width - 36, Prompt, Value);
++    // The preview's prompt often includes the whole board setting. Give
++    // short policy labels only the space they need at the right edge.
++    UINTN ValueWidth = MIN (ModernUiMeasureText (Value), (Rect.Width - 36) * 2 / 5);
++    ModernUiDrawTextFit (Ui, Rect.X + 18, RowY, Rect.Width - 48 - ValueWidth, Prompt, Theme->MutedText, Background);
++    ModernUiDrawTextFit (Ui, Rect.X + Rect.Width - 18 - ValueWidth, RowY, ValueWidth, Value, Theme->Text, Background);
+     RowY += 26;
+     ShownItems++;
+   }
+
+   if ((VisibleItems > ShownItems) && ((RowY + 20) <= (Rect.Y + Rect.Height))) {
+-    ModernUiDrawTextFormatted (Ui, Rect.X + 18, RowY, Theme->MutedText, Background, L"+ %u more items in native browser", VisibleItems - ShownItems);
++    UnicodeSPrint (Summary, sizeof (Summary), ModernSetupCatalogUi (L"+ %u more items in native browser", L"进入表单查看另外 %u 项"), VisibleItems - ShownItems);
++    ModernUiDrawTextFit (Ui, Rect.X + 18, RowY, Rect.Width - 36, Summary, Theme->MutedText, Background);
+   }
+
+ Exit:
+@@ -825,120 +823,51 @@
+   CONST MODERN_UI_DEVICE_ENTRY   *Entries;
+   UINTN                          EntryCount;
+   UINTN                          Index;
+-  UINTN                          HiiCount;
+-  UINTN                          VisibleHiiCount;
+-  UINTN                          VisibleDeviceCount;
+-  UINTN                          VisibleRows;
+-  UINTN                          RowY;
+-  CHAR16                         Line[168];
+-  CHAR16                         Summary[96];
+-  BOOLEAN                        IsSelected;
+-  MODERN_SETUP_PAGE_LIST_LAYOUT  Layout;
+-  MODERN_UI_ROW_MODEL            RowModel;
+-  CONST MODERN_UI_DEVICE_ENTRY   *SelectedEntry;
+-  BOOLEAN                        ShowPreview;
++  UINTN                         HiiCount;
++  CHAR16                        Line[168];
++  CHAR16                        Summary[96];
++  MODERN_SETUP_PAGE_LIST_LAYOUT Layout;
+
+   if (!ModernSetupGetPageListLayout (Ui, mModernSetupPreferences.DashboardDensity, MAX_DEVICE_ROWS, TRUE, &Layout)) {
+-    Layout.Panel = ModernSetupContentRect (Ui);
++    return;
+   }
+-
+   ModernUiDrawPanel (Ui, Layout.Panel, Theme);
+   ModernUiDrawFocusFrame (Ui, Layout.Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
+-
+   Entries = NULL;
+   Status = ModernSetupGetCachedDeviceEntries (&Entries, &EntryCount);
+-  if (EFI_ERROR (Status)) {
+-    ModernUiDrawText (Ui, 280, 150, ModernUiGetString (ModernUiStringUnableEnumerateHandles), Theme->Warning, Theme->Surface);
++  if (EFI_ERROR (Status) || (EntryCount == 0)) {
++    ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 20, Layout.RowWidth,
++                         ModernUiGetString (ModernUiStringUnableEnumerateHandles), Theme->Warning, Theme->Surface);
+     return;
+   }
+
+   HiiCount = 0;
+-  VisibleHiiCount = 0;
+-  VisibleDeviceCount = 0;
+-  SelectedEntry = (Selected < EntryCount) ? &Entries[Selected] : NULL;
+-  ShowPreview = (BOOLEAN)((SelectedEntry != NULL) && SelectedEntry->HasForm && Layout.HasPreviewPane);
+-
+   for (Index = 0; Index < EntryCount; Index++) {
+     if (Entries[Index].HasForm) {
+       HiiCount++;
+     }
+-
+-    if (Index < Layout.MaxVisibleRows) {
+-      if (Entries[Index].HasForm) {
+-        VisibleHiiCount++;
+-      } else {
+-        VisibleDeviceCount++;
+-      }
+-    }
+   }
++  EntryCount = MIN (EntryCount, MAX_DEVICE_ROWS);
++  ModernSetupPositionList (&Layout, EntryCount, Selected);
++  UnicodeSPrint (Summary, sizeof (Summary),
++    ModernSetupCatalogUi (L"Entries %u-%u / %u    %u forms", L"第 %u-%u 项，共 %u 项    %u 个设置表单"),
++    Layout.FirstIndex + 1, Layout.FirstIndex + Layout.MaxVisibleRows, EntryCount, HiiCount);
++  ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 11, Layout.Panel.Width - 2 * Layout.HorizontalPad,
++                       Summary, Theme->Text, Theme->Surface);
++  ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 35, Layout.Panel.Width - 2 * Layout.HorizontalPad,
++    ModernSetupCatalogUi (L"Enter opens a form. Device information is read-only.", L"回车打开设置表单，设备信息仅供查看。"),
++    Theme->MutedText, Theme->Surface);
 
 -  UnicodeSPrint (Summary, sizeof (Summary), L"%u entries (%u HII, %u device)", EntryCount, HiiCount, EntryCount - HiiCount);
-+  UnicodeSPrint (Summary, sizeof (Summary), ModernSetupCatalogUi (L"%u entries (%u HII, %u device)", L"共 %u 项（%u 个设置表单，%u 个设备）"), EntryCount, HiiCount, EntryCount - HiiCount);
-   ModernUiDrawText (Ui, Layout.RowX, Layout.Panel.Y + 20, Summary, Theme->MutedText, Theme->Surface);
-   ModernUiDrawTextFit (
-     Ui,
-     Layout.RowX,
-     Layout.Panel.Y + 38,
-     Layout.RowWidth,
+-  ModernUiDrawText (Ui, Layout.RowX, Layout.Panel.Y + 20, Summary, Theme->MutedText, Theme->Surface);
+-  ModernUiDrawTextFit (
+-    Ui,
+-    Layout.RowX,
+-    Layout.Panel.Y + 38,
+-    Layout.RowWidth,
 -    L"HII rows open native setup. Inventory rows are read-only device-path context.",
-+    ModernSetupCatalogUi (L"HII rows open native setup. Inventory rows are read-only device-path context.", L"回车打开设置表单。下方列出固件识别的设备。"),
-     Theme->MutedText,
-     Theme->Surface
-     );
-@@ -888,7 +888,7 @@
-   VisibleRows = 0;
-
-   if (VisibleHiiCount > 0) {
+-    Theme->MutedText,
+-    Theme->Surface
+-    );
+-
+-  RowY = Layout.FirstRowY;
+-  VisibleRows = 0;
+-
+-  if (VisibleHiiCount > 0) {
 -    DrawProviderSubsectionHeader (Ui, Theme, Layout.RowX, RowY, Layout.RowWidth, L"HII formsets");
-+    DrawProviderSubsectionHeader (Ui, Theme, Layout.RowX, RowY, Layout.RowWidth, ModernSetupCatalogUi (L"HII formsets", L"设备设置"));
-     RowY += 26;
-   }
-
-@@ -901,7 +901,7 @@
-     IsSelected = (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected));
-     RowModel.Rect      = (MODERN_UI_RECT){ Layout.RowX, RowY, Layout.RowWidth, Layout.RowHeight };
-     RowModel.Prompt    = Line;
+-    RowY += 26;
+-  }
+-
+-  for (Index = 0; (Index < EntryCount) && (Index < Layout.MaxVisibleRows) && (VisibleRows < Layout.MaxVisibleRows); Index++) {
+-    if (!Entries[Index].HasForm) {
+-      continue;
+-    }
+-
++  // Preserve snapshot order for pointer selection, keyboard navigation and launch.
++  for (Index = Layout.FirstIndex; Index < Layout.FirstIndex + Layout.MaxVisibleRows; Index++) {
+     UnicodeSPrint (Line, sizeof (Line), L"%02u  %s", Index + 1, Entries[Index].Title);
+-    IsSelected = (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected));
+-    RowModel.Rect      = (MODERN_UI_RECT){ Layout.RowX, RowY, Layout.RowWidth, Layout.RowHeight };
+-    RowModel.Prompt    = Line;
 -    RowModel.Value     = L"HII >";
-+    RowModel.Value     = (Layout.RowWidth > 396) ? ModernSetupCatalogUi (L"HII >", L"设置") : NULL;
-     RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowNormal;
-     RowModel.ValueType = ModernUiValueAction;
-     ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
-@@ -911,7 +911,7 @@
-
-   if ((VisibleDeviceCount > 0) && (VisibleRows < Layout.MaxVisibleRows)) {
-     RowY += (VisibleHiiCount > 0) ? 6 : 0;
+-    RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowNormal;
+-    RowModel.ValueType = ModernUiValueAction;
+-    ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
+-    RowY += Layout.RowStride;
+-    VisibleRows++;
++    DrawEntry (Ui, Theme, &Layout, Index, (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected)),
++      Line, NULL, Entries[Index].HasForm ? ModernSetupCatalogUi (L"Setup >", L"设置 >") :
++                                          ModernSetupCatalogUi (L"Device", L"设备"));
+   }
+-
+-  if ((VisibleDeviceCount > 0) && (VisibleRows < Layout.MaxVisibleRows)) {
+-    RowY += (VisibleHiiCount > 0) ? 6 : 0;
 -    DrawProviderSubsectionHeader (Ui, Theme, Layout.RowX, RowY, Layout.RowWidth, L"Device inventory");
-+    DrawProviderSubsectionHeader (Ui, Theme, Layout.RowX, RowY, Layout.RowWidth, ModernSetupCatalogUi (L"Device inventory", L"设备列表"));
-     RowY += 26;
+-    RowY += 26;
++  if (Layout.HasPreviewPane && (Selected < EntryCount) && Entries[Selected].HasForm) {
++    DrawHiiReadOnlyPreview (Ui, Theme, Layout.PreviewPanel, &Entries[Selected]);
    }
-
-@@ -924,7 +924,7 @@
-     IsSelected = (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected));
-     RowModel.Rect      = (MODERN_UI_RECT){ Layout.RowX, RowY, Layout.RowWidth, Layout.RowHeight };
-     RowModel.Prompt    = Line;
+-
+-  for (Index = 0; (Index < EntryCount) && (Index < Layout.MaxVisibleRows) && (VisibleRows < Layout.MaxVisibleRows); Index++) {
+-    if (Entries[Index].HasForm) {
+-      continue;
+-    }
+-
+-    UnicodeSPrint (Line, sizeof (Line), L"%02u  %s", Index + 1, Entries[Index].Title);
+-    IsSelected = (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected));
+-    RowModel.Rect      = (MODERN_UI_RECT){ Layout.RowX, RowY, Layout.RowWidth, Layout.RowHeight };
+-    RowModel.Prompt    = Line;
 -    RowModel.Value     = L"Device";
-+    RowModel.Value     = (Layout.RowWidth > 396) ? ModernSetupCatalogUi (L"Device", L"设备") : NULL;
-     RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowNormal;
-     RowModel.ValueType = ModernUiValueText;
-     ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
-@@ -933,7 +933,7 @@
-   }
-
-   if (EntryCount == 0) {
+-    RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowNormal;
+-    RowModel.ValueType = ModernUiValueText;
+-    ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
+-    RowY += Layout.RowStride;
+-    VisibleRows++;
+-  }
+-
+-  if (EntryCount == 0) {
 -    ModernUiDrawText (Ui, Layout.RowX, Layout.FirstRowY, L"No HII formsets found.", Theme->Warning, Theme->Surface);
-+    ModernUiDrawText (Ui, Layout.RowX, Layout.FirstRowY, ModernSetupCatalogUi (L"No HII formsets found.", L"未发现设置表单。"), Theme->Warning, Theme->Surface);
+-  }
+-
+-  if (ShowPreview) {
+-    DrawHiiReadOnlyPreview (Ui, Theme, Layout.PreviewPanel, SelectedEntry);
+-  }
+ }
+
+
+@@ -1003,15 +932,18 @@
+
+     EntryRect = ModernSetupGetSecurityEntryRect (Ui);
+     if (EntryRect.Width != 0) {
+-      UnicodeSPrint (EntryText, sizeof (EntryText), L"Secure Boot configuration   [%s]", ModernSetupSecureBootEntryText ());
++      UnicodeSPrint (EntryText, sizeof (EntryText), ModernSetupCatalogUi (L"Secure Boot configuration   [%s]", L"安全启动设置    [%s]"), ModernSetupSecureBootEntryText ());
+       ModernUiDrawPanel (Ui, EntryRect, Theme);
+       ModernUiDrawFocusFrame (Ui, EntryRect, (BOOLEAN)(Focus == SetupFocusContent), Theme);
+       ModernUiDrawTextFit (Ui, EntryRect.X + 8, EntryRect.Y + 8, EntryRect.Width - 16,
+         EntryText, Theme->Text, Theme->Surface);
+     }
+   }
+-  ModernUiDrawText (Ui, Panel.X + 20, Panel.Y + 332, L"Read-only security posture from Secure Boot and TCG protocols.", Theme->MutedText, Theme->Surface);
+-  ModernUiDrawText (Ui, Panel.X + 20, Panel.Y + 364, L"Native Security setup owns keys and TPM policy; unavailable means not reported.", Theme->MutedText, Theme->Surface);
++  if (Panel.Height >= 312) {
++    ModernUiDrawTextFit (Ui, Panel.X + 20, Panel.Y + 280, Panel.Width - 40,
++      ModernSetupCatalogUi (L"Status is reported by Secure Boot and TCG protocols.", L"安全启动与可信计算状态由固件协议提供。"),
++      Theme->MutedText, Theme->Surface);
++  }
+ }
+
+ /**
+@@ -1057,8 +989,8 @@
+   Values[3] = CapabilityText (Summary->CapsuleArchProtocol);
+   Labels[4] = ModernUiGetString (ModernUiStringCapsuleReport);
+   Values[4] = Summary->CapsuleReportPresent ? ModernUiGetString (ModernUiStringPresent) : ModernUiGetString (ModernUiStringNotAvailable);
+-  Labels[5] = L"Ownership";
+-  Values[5] = L"Read-only summary; native capsule flow owns updates";
++  Labels[5] = ModernSetupCatalogUi (L"Ownership", L"更新方式");
++  Values[5] = ModernSetupCatalogUi (L"Read-only summary; native capsule flow owns updates", L"由固件更新程序管理");
+
+   DrawProviderSummaryPage (
+     Ui,
+@@ -1131,7 +1063,7 @@
+     // embedded subset (graceful-fallback policy).
+     //
+     Groups[Count] = NULL;
+-    Labels[Count] = L"Baseboard";
++    Labels[Count] = ModernSetupCatalogUi (L"Baseboard", L"主板");
+     Values[Count] = Summary->Baseboard;
+     Count++;
+   }
+@@ -1145,7 +1077,7 @@
+     // "Serial number" stays English in the zh UI (glyphs outside the subset).
+     //
+     Groups[Count] = NULL;
+-    Labels[Count] = L"Serial number";
++    Labels[Count] = ModernSetupCatalogUi (L"Serial number", L"序列号");
+     Values[Count] = Summary->Serial;
+     Count++;
+   }
+@@ -1177,42 +1109,42 @@
+     // "BIOS date" stays English in the zh UI (日/期 outside the subset).
+     //
+     Groups[Count] = NULL;
+-    Labels[Count] = L"BIOS date";
++    Labels[Count] = ModernSetupCatalogUi (L"BIOS date", L"BIOS 日期");
+     Values[Count] = Summary->BiosDate;
+     Count++;
    }
 
-   if (ShowPreview) {
-@@ -2338,6 +2338,7 @@
+   Groups[Count] = L"CPU";
+-  Labels[Count] = L"Model";
++  Labels[Count] = ModernSetupCatalogUi (L"Model", L"型号");
+   Values[Count] = Summary->Processor;
+   Count++;
+   if (Summary->ProcessorSpeed[0] != L'\0') {
+     Groups[Count] = NULL;
+-    Labels[Count] = L"Speed";
++    Labels[Count] = ModernSetupCatalogUi (L"Speed", L"主频");
+     Values[Count] = Summary->ProcessorSpeed;
+     Count++;
+   }
+
+   if (Summary->Cache[0] != L'\0') {
+     Groups[Count] = NULL;
+-    Labels[Count] = L"Cache";
++    Labels[Count] = ModernSetupCatalogUi (L"Cache", L"缓存");
+     Values[Count] = Summary->Cache;
+     Count++;
+   }
+
+   if (Summary->LogicalProcessors[0] != L'\0') {
+     Groups[Count] = NULL;
+-    Labels[Count] = L"Logical CPUs";
++    Labels[Count] = ModernSetupCatalogUi (L"Logical CPUs", L"逻辑处理器");
+     Values[Count] = Summary->LogicalProcessors;
+     Count++;
+   }
+
+   Groups[Count] = Zh ? L"内存" : L"Memory";
+-  Labels[Count] = L"Total";
++  Labels[Count] = ModernSetupCatalogUi (L"Total", L"总计");
+   Values[Count] = MemoryText;
+   Count++;
+
+-  Groups[Count] = L"Runtime";
++  Groups[Count] = ModernSetupCatalogUi (L"Runtime", L"运行状态");
+   Labels[Count] = Zh ? L"Arch" : L"Architecture";
+   Values[Count] = Summary->Architecture;
+   Count++;
+@@ -1277,19 +1209,22 @@
+   UnicodeSPrint (MemoryMap, sizeof (MemoryMap), L"%u", Summary->MemoryDescriptorCount);
+   UnicodeSPrint (Handles, sizeof (Handles), L"%u", Summary->HandleCount);
+   UnicodeSPrint (Tables, sizeof (Tables), L"%u", Summary->ConfigurationTableCount);
+-  UnicodeSPrint (ProviderCoverage, sizeof (ProviderCoverage), L"%u/%u ready", ProviderHealth.ReadyProviders, ProviderHealth.TotalProviders);
++  UnicodeSPrint (ProviderCoverage, sizeof (ProviderCoverage), ModernSetupCatalogUi (L"%u/%u ready", L"%u/%u 就绪"), ProviderHealth.ReadyProviders, ProviderHealth.TotalProviders);
+   if (ProviderHealth.State == ModernSetupProviderHealthReady) {
+     UnicodeSPrint (ProviderIssue, sizeof (ProviderIssue), L"None");
+   } else {
+-    UnicodeSPrint (ProviderIssue, sizeof (ProviderIssue), L"%s (%r)", ProviderHealth.FirstIssueName, ProviderHealth.FirstIssueStatus);
++    UnicodeSPrint (ProviderIssue, sizeof (ProviderIssue), L"%s (%r)",
++      (StrCmp (ProviderHealth.FirstIssueName, L"Hardware Health") == 0) ?
++      ModernSetupCatalogUi (L"Hardware Health", L"温度传感器") : ProviderHealth.FirstIssueName,
++      ProviderHealth.FirstIssueStatus);
+   }
+
+-  Labels[0] = L"Provider Health";
++  Labels[0] = ModernSetupCatalogUi (L"Provider Health", L"服务状态");
+   Groups[0] = ModernUiGetString (ModernUiStringGroupDiagnostics);
+   Values[0] = ModernSetupGetProviderHealthStateText (ProviderHealth.State);
+-  Labels[1] = L"Provider Coverage";
++  Labels[1] = ModernSetupCatalogUi (L"Provider Coverage", L"可用服务");
+   Values[1] = ProviderCoverage;
+-  Labels[2] = L"Provider Issue";
++  Labels[2] = ModernSetupCatalogUi (L"Provider Issue", L"首个异常");
+   Values[2] = ProviderIssue;
+   Labels[3] = ModernUiGetString (ModernUiStringAcpiTables);
+   Groups[3] = ModernUiGetString (ModernUiStringGroupPlatformHealth);
+@@ -1359,7 +1294,7 @@
+   Values[3] = L"OVMF normally reports no BMC interface";
+   Labels[4] = L"Expected sources";
+   Values[4] = L"IPMI / Redfish / SMBIOS records";
+-  Labels[5] = L"Ownership";
++  Labels[5] = ModernSetupCatalogUi (L"Ownership", L"更新方式");
+   Values[5] = L"Native platform firmware owns BMC policy";
+
+   DrawProviderSummaryPage (
+@@ -1515,7 +1450,8 @@
+   Labels[1] = ModernUiGetString (ModernUiStringAcpiSdtProtocol);
+   Values[1] = CapabilityText (Summary->AcpiSdtProtocolPresent);
+   Labels[2] = ModernUiGetString (ModernUiStringChassisThermalState);
+-  Values[2] = Summary->ChassisThermalState;
++  Values[2] = (StrCmp (Summary->ChassisThermalState, L"Unknown") == 0) ?
++              ModernSetupCatalogUi (L"Unknown", L"未知") : Summary->ChassisThermalState;
+   Labels[3] = ModernUiGetString (ModernUiStringPowerSupply);
+   Groups[3] = ModernUiGetString (ModernUiStringGroupDiagnostics);
+   Values[3] = CapabilityText (Summary->SmbiosPowerSupplyPresent);
+@@ -1525,34 +1461,22 @@
+   Content         = ModernSetupContentRect (Ui);
+   Panel           = (MODERN_UI_RECT){ Content.X, Content.Y, Content.Width, MIN (Content.Height, 520) };
+   PanelBackground = ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 30);
+-  RowY            = Panel.Y + 88;
+-  RowStep         = 26;
++  RowY            = Panel.Y + ((Panel.Height < 360) ? 46 : 70);
++  RowStep         = (Panel.Height < 360) ? 24 : 28;
+
+   DrawProviderSummarySection (Ui, Theme, Panel, ModernUiGetString (ModernUiStringPowerThermal), TRUE);
+   ModernUiDrawFocusFrame (Ui, Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
+-  ModernUiDrawTextFit (
+-    Ui,
+-    Panel.X + 22,
+-    Panel.Y + 38,
+-    Panel.Width - 44,
+-    L"Read-only power and thermal summary from ACPI, SMBIOS, and sensor providers.",
+-    Theme->MutedText,
+-    PanelBackground
+-    );
+-  ModernUiDrawTextFit (
+-    Ui,
+-    Panel.X + 22,
+-    Panel.Y + 56,
+-    Panel.Width - 44,
+-    L"Platform EC/BMC/native setup owns policy; Not reported means provider unavailable.",
+-    Theme->MutedText,
+-    PanelBackground
+-    );
++  if (Panel.Height >= 360) {
++    DrawProviderSummaryPageHint (Ui, Theme, Panel);
++  } else {
++    Groups[0] = NULL;
++    Groups[3] = NULL;
++  }
+
+   for (Index = 0; Index < ARRAY_SIZE (Labels); Index++) {
+     if ((Groups[Index] != NULL) && ((RowY + 24) <= (Panel.Y + Panel.Height))) {
+       DrawProviderSubsectionHeader (Ui, Theme, Panel.X + 22, RowY, Panel.Width - 44, Groups[Index]);
+-      RowY += 20;
++      RowY += 24;
+     }
+
+     if ((RowY + 24) > (Panel.Y + Panel.Height)) {
+@@ -1568,8 +1492,8 @@
+   }
+
+   RowY += 8;
+-  DrawProviderSubsectionHeader (Ui, Theme, Panel.X + 22, RowY, Panel.Width - 44, L"Hardware Health");
+-  RowY += 22;
++  DrawProviderSubsectionHeader (Ui, Theme, Panel.X + 22, RowY, Panel.Width - 44, ModernSetupCatalogUi (L"Hardware Health", L"硬件监测"));
++  RowY += 25;
+   UnicodeSPrint (
+     ProviderText,
+     sizeof (ProviderText),
+@@ -1579,7 +1503,9 @@
+     Health->SensorCount,
+     (Health->SensorCount == 1) ? L"" : L"s"
+     );
+-  DrawProviderSummaryInfoRow (Ui, Theme, Panel.X + 22, RowY, Panel.Width - 44, L"Source", ProviderText);
++  DrawProviderSummaryInfoRow (Ui, Theme, Panel.X + 22, RowY, Panel.Width - 44,
++    ModernSetupCatalogUi (L"Source", L"数据来源"),
++    Health->SensorCount == 0 ? ModernSetupCatalogUi (L"No sensor reading", L"暂无传感器读数") : ProviderText);
+   RowY += RowStep;
+
+   for (Index = 0; Index < MIN (Health->SensorCount, MODERN_UI_HARDWARE_HEALTH_MAX_SENSORS); Index++) {
+@@ -1646,7 +1572,7 @@
+   Values[1] = CapabilityText (Summary->MemoryInventoryPresent);
+   Labels[2] = ModernUiGetString (ModernUiStringCpuIo2);
+   Values[2] = CapabilityText (Summary->CpuIo2ProtocolPresent);
+-  Labels[3] = L"Virtualization Policy";
++  Labels[3] = ModernSetupCatalogUi (L"Virtualization Policy", L"虚拟化策略");
+   Values[3] = CapabilityText (Summary->VirtualizationPolicyEntryPresent);
+   Labels[4] = ModernUiGetString (ModernUiStringRasPolicy);
+   Values[4] = CapabilityText (Summary->RasPolicyEntryPresent);
+@@ -1696,18 +1622,18 @@
+     Pcie->SriovDeviceCount,
+     Pcie->AspmCapableLinkCount
+     );
+-  Labels[5] = L"PCIe Fabric";
++  Labels[5] = ModernSetupCatalogUi (L"PCIe Fabric", L"PCIe 拓扑");
+   Groups[5] = ModernUiGetString (ModernUiStringGroupPowerPerformance);
+   Values[5] = EFI_ERROR (Providers.PcieStatus) ? PcieUnavailable : PcieFabric;
+-  Labels[6] = L"PCIe Inventory";
++  Labels[6] = ModernSetupCatalogUi (L"PCIe Inventory", L"PCIe 设备");
+   Values[6] = EFI_ERROR (Providers.PcieStatus) ? PcieUnavailable : PcieInventory;
+-  Labels[7] = L"Native Policy";
++  Labels[7] = ModernSetupCatalogUi (L"Native Policy", L"原生策略");
+   Values[7] = EFI_ERROR (Providers.PcieStatus) ? PcieUnavailable : PcieNativePolicy;
+-  Labels[8] = L"Fabric Policy";
++  Labels[8] = ModernSetupCatalogUi (L"Fabric Policy", L"总线策略");
+   Values[8] = EFI_ERROR (Providers.PcieStatus) ? PcieUnavailable : PcieFabricPolicy;
+-  Labels[9] = L"Isolation";
++  Labels[9] = ModernSetupCatalogUi (L"Isolation", L"隔离");
+   Values[9] = EFI_ERROR (Providers.PcieStatus) ? PcieUnavailable : PcieIsolation;
+-  Labels[10] = L"Device Caps";
++  Labels[10] = ModernSetupCatalogUi (L"Device Caps", L"设备功能");
+   Values[10] = EFI_ERROR (Providers.PcieStatus) ? PcieUnavailable : PcieDeviceCapabilities;
+
+   DrawProviderSummaryPage (
+@@ -1816,8 +1742,6 @@
+   MODERN_UI_RECT                  Content;
+   MODERN_UI_RECT                  Panel;
+   EFI_GRAPHICS_OUTPUT_BLT_PIXEL   Background;
+-  UINTN                           RowY;
+-  UINTN                           RowStep;
+   CONST CHAR16                    *SecureBootText;
+
+   ModernSetupGetCachedProviderSnapshot (&Providers);
+@@ -1828,48 +1752,40 @@
+   Content    = ModernSetupContentRect (Ui);
+   Panel      = (MODERN_UI_RECT){ Content.X, Content.Y, Content.Width, MIN (Content.Height, 540) };
+   Background = ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 30);
+-  RowStep    = 27;
+
+-  DrawProviderSummarySection (Ui, Theme, Panel, L"Quick Settings", TRUE);
++  DrawProviderSummarySection (Ui, Theme, Panel, ModernSetupCatalogUi (L"Quick Settings", L"快捷设置"), TRUE);
+   ModernUiDrawFocusFrame (Ui, Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
+-  ModernUiDrawTextFit (
+-    Ui,
+-    Panel.X + 22,
+-    Panel.Y + 38,
+-    Panel.Width - 44,
+-    L"Read-only overview. Enter reports the native owner or handoff status.",
+-    Theme->MutedText,
+-    Background
+-    );
++  if (Panel.Height >= 440) {
++    ModernUiDrawTextFit (
++      Ui,
++      Panel.X + 22,
++      Panel.Y + 38,
++      Panel.Width - 44,
++      ModernSetupCatalogUi (L"Read-only overview. Enter reports the native owner or handoff status.", L"按回车查看设置来源。"),
++      Theme->MutedText,
++      Background
++      );
+
+-  RowY = Panel.Y + 74;
+-  DrawProviderSubsectionHeader (Ui, Theme, Panel.X + 22, RowY, Panel.Width - 44, L"Virtualization & Isolation");
+-  RowY += 22;
+-  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (0), Panel.Width - 44, 0, L"VT-d / IOMMU", SnapshotCapabilityText (Providers.PcieStatus, (BOOLEAN)(Providers.Pcie.IommuPolicyEntryPresent || Providers.Pcie.IoMmuProtocolPresent)), L"Native owner", Background, Focus);
+-  RowY += RowStep;
+-  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (1), Panel.Width - 44, 1, L"SR-IOV", SnapshotCapabilityText (Providers.PcieStatus, Providers.Pcie.SriovPolicyEntryPresent), L"Native owner", Background, Focus);
+-  RowY += RowStep;
+-  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (2), Panel.Width - 44, 2, L"ACS / ARI", SnapshotCapabilityText (Providers.PcieStatus, (BOOLEAN)(Providers.Pcie.AcsPolicyEntryPresent || Providers.Pcie.AriPolicyEntryPresent)), L"Summary only", Background, Focus);
+-  RowY += RowStep;
+-  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (3), Panel.Width - 44, 3, L"CPU virtualization", SnapshotCapabilityText (Providers.PerformanceStatus, Providers.Performance.VirtualizationPolicyEntryPresent), L"Native owner", Background, Focus);
+-  RowY += RowStep + 8;
+-
+-  DrawProviderSubsectionHeader (Ui, Theme, Panel.X + 22, RowY, Panel.Width - 44, L"Security");
+-  RowY += 22;
+-  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (4), Panel.Width - 44, 4, ModernUiGetString (ModernUiStringSecureBoot), SecureBootText, ModernSetupSecureBootEntryText (), Background, Focus);
+-  RowY += RowStep;
+-  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (5), Panel.Width - 44, 5, L"TPM (TCG2)", SnapshotCapabilityText (Providers.SecurityStatus, (BOOLEAN)(Providers.Security.Tcg2Protocol == ModernUiSecurityStatePresent)), L"Security page", Background, Focus);
+-  RowY += RowStep + 8;
++    DrawProviderSubsectionHeader (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 0) - 24, Panel.Width - 44, ModernSetupCatalogUi (L"Virtualization & Isolation", L"虚拟化与隔离"));
++  }
++  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 0), Panel.Width - 44, 0, L"VT-d / IOMMU", SnapshotCapabilityText (Providers.PcieStatus, (BOOLEAN)(Providers.Pcie.IommuPolicyEntryPresent || Providers.Pcie.IoMmuProtocolPresent)), ModernSetupCatalogUi (L"Native owner", L"原生设置"), Background, Focus);
++  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 1), Panel.Width - 44, 1, L"SR-IOV", SnapshotCapabilityText (Providers.PcieStatus, Providers.Pcie.SriovPolicyEntryPresent), ModernSetupCatalogUi (L"Native owner", L"原生设置"), Background, Focus);
++  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 2), Panel.Width - 44, 2, L"ACS / ARI", SnapshotCapabilityText (Providers.PcieStatus, (BOOLEAN)(Providers.Pcie.AcsPolicyEntryPresent || Providers.Pcie.AriPolicyEntryPresent)), ModernSetupCatalogUi (L"Summary only", L"仅供查看"), Background, Focus);
++  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 3), Panel.Width - 44, 3, L"CPU virtualization", SnapshotCapabilityText (Providers.PerformanceStatus, Providers.Performance.VirtualizationPolicyEntryPresent), ModernSetupCatalogUi (L"Native owner", L"原生设置"), Background, Focus);
+
+-  DrawProviderSubsectionHeader (Ui, Theme, Panel.X + 22, RowY, Panel.Width - 44, L"PCIe Resource / Serviceability");
+-  RowY += 22;
+-  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (6), Panel.Width - 44, 6, L"Above 4G Decoding", SnapshotCapabilityText (Providers.PcieStatus, Providers.Pcie.Above4GPolicyEntryPresent), L"Native owner", Background, Focus);
+-  RowY += RowStep;
+-  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (7), Panel.Width - 44, 7, L"Resizable BAR", SnapshotCapabilityText (Providers.PcieStatus, Providers.Pcie.ResizeBarPolicyEntryPresent), L"Native owner", Background, Focus);
+-  RowY += RowStep;
+-  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (8), Panel.Width - 44, 8, L"ASPM / Hot-Plug", SnapshotCapabilityText (Providers.PcieStatus, (BOOLEAN)(Providers.Pcie.AspmPolicyEntryPresent || Providers.Pcie.HotPlugPolicyEntryPresent)), L"Native owner", Background, Focus);
+-  RowY += RowStep;
+-  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (9), Panel.Width - 44, 9, L"RAS / PCIe config", SnapshotCapabilityText (Providers.PerformanceStatus, (BOOLEAN)(Providers.Performance.RasPolicyEntryPresent || Providers.Pcie.PciePolicyEntryPresent)), L"Native owner", Background, Focus);
++  if (Panel.Height >= 440) {
++    DrawProviderSubsectionHeader (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 4) - 24, Panel.Width - 44, ModernSetupCatalogUi (L"Security", L"安全"));
++  }
++  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 4), Panel.Width - 44, 4, ModernUiGetString (ModernUiStringSecureBoot), SecureBootText, ModernSetupSecureBootEntryText (), Background, Focus);
++  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 5), Panel.Width - 44, 5, L"TPM (TCG2)", SnapshotCapabilityText (Providers.SecurityStatus, (BOOLEAN)(Providers.Security.Tcg2Protocol == ModernUiSecurityStatePresent)), ModernSetupCatalogUi (L"Security page", L"安全页面"), Background, Focus);
++
++  if (Panel.Height >= 440) {
++    DrawProviderSubsectionHeader (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 6) - 24, Panel.Width - 44, ModernSetupCatalogUi (L"PCIe Resource / Serviceability", L"PCIe 资源"));
++  }
++  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 6), Panel.Width - 44, 6, L"Above 4G Decoding", SnapshotCapabilityText (Providers.PcieStatus, Providers.Pcie.Above4GPolicyEntryPresent), ModernSetupCatalogUi (L"Native owner", L"原生设置"), Background, Focus);
++  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 7), Panel.Width - 44, 7, L"Resizable BAR", SnapshotCapabilityText (Providers.PcieStatus, Providers.Pcie.ResizeBarPolicyEntryPresent), ModernSetupCatalogUi (L"Native owner", L"原生设置"), Background, Focus);
++  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 8), Panel.Width - 44, 8, L"ASPM / Hot-Plug", SnapshotCapabilityText (Providers.PcieStatus, (BOOLEAN)(Providers.Pcie.AspmPolicyEntryPresent || Providers.Pcie.HotPlugPolicyEntryPresent)), ModernSetupCatalogUi (L"Native owner", L"原生设置"), Background, Focus);
++  DrawQuickSettingsRow (Ui, Theme, Panel.X + 22, Panel.Y + ModernSetupQuickSettingsRowOffset (Panel.Height, 9), Panel.Width - 44, 9, L"RAS / PCIe config", SnapshotCapabilityText (Providers.PerformanceStatus, (BOOLEAN)(Providers.Performance.RasPolicyEntryPresent || Providers.Pcie.PciePolicyEntryPresent)), ModernSetupCatalogUi (L"Native owner", L"原生设置"), Background, Focus);
+ }
+
+ /**
+@@ -1924,7 +1840,7 @@
+     UnicodeSPrint (MemoryText, sizeof (MemoryText), L"%lu MB", Providers.Platform.MemorySizeMb);
+   }
+
+-  UnicodeSPrint (ProviderCoverage, sizeof (ProviderCoverage), L"%u/%u ready", ProviderHealth.ReadyProviders, ProviderHealth.TotalProviders);
++  UnicodeSPrint (ProviderCoverage, sizeof (ProviderCoverage), ModernSetupCatalogUi (L"%u/%u ready", L"%u/%u 就绪"), ProviderHealth.ReadyProviders, ProviderHealth.TotalProviders);
+   if (ProviderHealth.State == ModernSetupProviderHealthReady) {
+     UnicodeSPrint (ProviderIssue, sizeof (ProviderIssue), L"None");
+   } else {
+@@ -2148,10 +2064,10 @@
+   MODERN_UI_ROW_MODEL    RowModel;
+   MODERN_UI_POPUP_MODEL  PopupModel;
+
+-  Prompts[MODERN_SETUP_PREFERENCE_ROW_THEME]                  = L"Theme";
++  Prompts[MODERN_SETUP_PREFERENCE_ROW_THEME]                  = ModernSetupCatalogUi (L"Theme", L"主题");
+   Prompts[MODERN_SETUP_PREFERENCE_ROW_DASHBOARD_DENSITY]      = ModernUiGetString (ModernUiStringPreferenceDensity);
+-  Prompts[MODERN_SETUP_PREFERENCE_ROW_BOOT_TIMEOUT]           = L"Boot countdown";
+-  Prompts[MODERN_SETUP_PREFERENCE_ROW_PROFILE_NAME]           = L"Profile name";
++  Prompts[MODERN_SETUP_PREFERENCE_ROW_BOOT_TIMEOUT]           = ModernSetupCatalogUi (L"Boot countdown", L"启动倒计时");
++  Prompts[MODERN_SETUP_PREFERENCE_ROW_PROFILE_NAME]           = ModernSetupCatalogUi (L"Profile name", L"配置名称");
+   Prompts[MODERN_SETUP_PREFERENCE_ROW_REMEMBER_LAST_PAGE]     = ModernUiGetString (ModernUiStringPreferenceRememberLastPage);
+   Prompts[MODERN_SETUP_PREFERENCE_ROW_SHOW_ADVANCED_HINTS]    = ModernUiGetString (ModernUiStringPreferenceShowAdvancedHints);
+   Prompts[MODERN_SETUP_PREFERENCE_ROW_CONFIRM_RESET]          = ModernUiGetString (ModernUiStringPreferenceConfirmReset);
+@@ -2166,12 +2082,16 @@
+       Theme->Surface, 205);
+   }
+   ModernUiDrawFocusFrame (Ui, Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
+-  ModernUiDrawText (Ui, Panel.X + 20, Panel.Y + 20, ModernUiGetString (ModernUiStringPreferencesInstruction), Theme->MutedText, Theme->Surface);
++  ModernUiDrawTextFit (Ui, Panel.X + 20, Panel.Y + 12, Panel.Width - 40, ModernUiGetString (ModernUiStringPreferencesInstruction), Theme->MutedText, Theme->Surface);
+
++  if (mModernSetupPreferencePopupOpen) {
++    PopupModel.Rect = ModernSetupPreferencePopupRect (Ui);
++  }
+   for (Index = 0; Index < MODERN_SETUP_PREFERENCE_ROW_COUNT; Index++) {
+-    Y = Panel.Y + 72 + Index * 42;
++    UINTN Step = MIN (42, (Panel.Height - 48) / MODERN_SETUP_PREFERENCE_ROW_COUNT);
++    Y = Panel.Y + 40 + Index * Step;
+     IsSelected = (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected));
+-    RowModel.Rect      = (MODERN_UI_RECT){ RowX, Y - 8, RowWidth, 34 };
++    RowModel.Rect      = (MODERN_UI_RECT){ RowX, Y, RowWidth, Step - 4 };
+     RowModel.Prompt    = Prompts[Index];
+     RowModel.Value     = ModernSetupGetPreferenceValueName (Index);
+     RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowNormal;
+@@ -2184,16 +2104,22 @@
+     } else {
+       RowModel.ValueType = ModernUiValueCheckbox;
+     }
++    // Keep the labels but suppress entire controls cut by the popup or shadow.
++    if (mModernSetupPreferencePopupOpen &&
++        (Y < PopupModel.Rect.Y + PopupModel.Rect.Height + 8) &&
++        (Y + RowModel.Rect.Height > PopupModel.Rect.Y)) {
++      RowModel.Value = NULL;
++      RowModel.ValueType = ModernUiValueNone;
++    }
+     ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
+   }
+
+   if (mModernSetupPreferencePopupOpen) {
+-    PopupModel.Rect = ModernSetupPreferencePopupRect (Ui);
+     PopupX = PopupModel.Rect.X;
+     PopupY = PopupModel.Rect.Y;
+     if (mModernSetupPreferencePopupKind == ModernSetupPreferencePopupChoice) {
+       ChoiceCount = ModernSetupGetPreferenceChoiceCount (mModernSetupPreferencePopupRow);
+-      PopupModel.Title = ModernSetupGetPreferenceValueName (mModernSetupPreferencePopupRow);
++      PopupModel.Title = Prompts[mModernSetupPreferencePopupRow];
+       ModernUiEngineDrawPopup (Ui, &PopupModel, Theme);
+
+       for (Choice = 0; Choice < ChoiceCount; Choice++) {
+@@ -2210,8 +2136,8 @@
+       ModernUiEngineDrawPopup (Ui, &PopupModel, Theme);
+
+       Hint = (mModernSetupPreferencePopupKind == ModernSetupPreferencePopupNumericInput) ?
+-             L"Digits only, range 0..30. Enter saves, Esc cancels." :
+-             L"Printable ASCII, max 31 chars. Enter saves, Esc cancels.";
++             ModernSetupCatalogUi (L"0-30   Enter saves   Esc cancels", L"0-30    回车保存    Esc 取消") :
++             ModernSetupCatalogUi (L"31 ASCII chars   Enter / Esc", L"限 31 字符    回车保存    Esc 取消");
+       RowModel.Rect      = (MODERN_UI_RECT){ PopupX + 8, PopupY + 36, PopupModel.Rect.Width - 16, 34 };
+       RowModel.Prompt    = mModernSetupPreferenceInputBuffer;
+       RowModel.Value     = NULL;
+@@ -2271,7 +2197,7 @@
+       Theme->Surface, 205);
+   }
+   ModernUiDrawFocusFrame (Ui, Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
+-  ModernUiDrawText (Ui, Panel.X + 20, Panel.Y + 20, ModernUiGetString (ModernUiStringExitInstruction), Theme->MutedText, Theme->Surface);
++  ModernUiDrawTextFit (Ui, Panel.X + 20, Panel.Y + 12, Panel.Width - 40, ModernUiGetString (ModernUiStringExitInstruction), Theme->MutedText, Theme->Surface);
+
+   for (Index = 0; Index < ARRAY_SIZE (Items); Index++) {
+     Y = Panel.Y + MODERN_SETUP_EXIT_ROW_TOP + Index * MODERN_SETUP_EXIT_ROW_STRIDE;
+@@ -2290,7 +2216,7 @@
+     UINTN  Option;
+
+     DropdownX = RowX + RowWidth - ValueWidth - 12;
+-    DropdownY = Panel.Y + MODERN_SETUP_EXIT_ROW_TOP + MODERN_SETUP_EXIT_ROW_COUNT * MODERN_SETUP_EXIT_ROW_STRIDE - 8;
++    DropdownY = ModernSetupLanguageMenuY (Panel);
+     PopupModel.Rect  = (MODERN_UI_RECT){ DropdownX, DropdownY, ValueWidth, 14 + MODERN_SETUP_LANGUAGE_OPTION_COUNT * 34 };
+     PopupModel.Title = NULL;
+     ModernUiEngineDrawPopup (Ui, &PopupModel, Theme);
+@@ -2338,6 +2264,7 @@
    BOOLEAN HasBackground;
 
    HasBackground = ModernSetupDrawPageBase (Ui, Theme, Page);
@@ -359,7 +2184,7 @@
    ModernSetupDrawHeader (Ui, Theme, HasBackground);
    ModernSetupDrawTabs (Ui, Theme, Page, Focus);
    ModernSetupDrawPageTitle (Ui, Theme, Page);
-@@ -2393,5 +2394,6 @@
+@@ -2393,5 +2320,6 @@
    }
 
    ModernSetupDrawFooter (Ui, Theme, Focus, StatusMessage);
@@ -457,7 +2282,32 @@
                                         #language fr-FR  "Pressez 'Y' pour sauvegarder et quitter, 'N' de se défaire et de sortie"
 --- a/Library/ModernUiCustomizedDisplayLib/CustomizedDisplayLibInternal.c
 +++ b/Library/ModernUiCustomizedDisplayLib/CustomizedDisplayLibInternal.c
-@@ -539,7 +539,7 @@
+@@ -24,6 +24,7 @@
+ STATIC MODERN_UI_RENDER_CONTEXT  mModernRenderContext;
+ STATIC BOOLEAN                  mModernRenderReady;
+ STATIC UINTN                    mModernGridRows;
++STATIC UINTN                    mModernGridColumns;
+ STATIC BOOLEAN                  mModernClockVisible;
+ STATIC UINTN                     mModernCursorColumn;
+ STATIC UINTN                     mModernCursorRow;
+@@ -230,6 +231,7 @@
+   mModernRowPaintActive = FALSE;
+   mModernClockVisible   = FALSE;
+   mModernGridRows       = 0;
++  mModernGridColumns    = 0;
+   ZeroMem (&gScreenDimensions, sizeof (gScreenDimensions));
+ }
+
+@@ -254,7 +256,7 @@
+     gST->ConOut->QueryMode (gST->ConOut, gST->ConOut->Mode->Mode, &Columns, &Rows);
+   }
+
+-  return (Columns == 0) ? 80 : Columns;
++  return (mModernGridColumns != 0) ? mModernGridColumns : ((Columns == 0) ? 80 : Columns);
+ }
+
+ /**
+@@ -539,7 +541,7 @@
        Layout->Statement.LeftColumn * CellWidth + 8,
        LabelY,
        (HelpLeftColumn - Layout->Statement.LeftColumn) * CellWidth - 16,
@@ -466,7 +2316,7 @@
        Theme->MutedText,
        Theme->BackgroundBlack
        );
-@@ -550,7 +550,7 @@
+@@ -550,7 +552,7 @@
      LabelX,
      LabelY,
      LabelWidth,
@@ -475,9 +2325,74 @@
      ModernUiBlendColor (Theme->AccentYellow, Theme->MutedText, 50),
      Theme->BackgroundBlack
      );
-@@ -2210,7 +2210,10 @@
+@@ -741,7 +743,8 @@
+     case ModernDisplayPageStateRebootRequired:
+       return L"REBOOT REQUIRED";
+     case ModernDisplayPageStateUnsaved:
+-      return L"UNSAVED CHANGES";
++      // UpdateStatusBar already shows this in a dedicated localized row.
++      return NULL;
+     case ModernDisplayPageStateLiveRefresh:
+       return L"LIVE REFRESH";
+     case ModernDisplayPageStateLive:
+@@ -1517,6 +1520,18 @@
+   Rect.Y      = Row * CellHeight;
+   Rect.Width  = Width * CellWidth;
+   Rect.Height = CellHeight;
++  if (Rect.Width > 32) {
++    Rect.Width -= 8;
++  }
++  if (Rect.Height >= 26) {
++    Rect.Y += 1;
++    Rect.Height -= 2;
++  }
++  // The drop-down already has a chevron. Keep the label inside its text lane.
++  if ((OpCode == EFI_IFR_ONE_OF_OP) && (Dst >= 2) && (Clean[0] == L'<') && (Clean[Dst - 1] == L'>')) {
++    CopyMem (Clean, Clean + 1, (Dst - 2) * sizeof (CHAR16));
++    Clean[Dst - 2] = CHAR_NULL;
++  }
+   Sel         = (BOOLEAN)(Highlight || Selected);
 
-   String = HiiGetString (HiiHandle, Token, NULL);
+   switch (OpCode) {
+@@ -2142,6 +2157,7 @@
+   gFooterHeight = FOOTER_HEIGHT + (Index / 3);
+
+   mModernGridRows = 0;
++  mModernGridColumns = 0;
+   ZeroMem (&gScreenDimensions, sizeof (EFI_SCREEN_DESCRIPTOR));
+   gST->ConOut->QueryMode (
+                  gST->ConOut,
+@@ -2150,15 +2166,15 @@
+                  &gScreenDimensions.BottomRow
+                  );
+
+-  // Full-screen graphical forms use a private, taller row grid. Do not change
+-  // the firmware console mode, nor reinterpret caller-supplied screen bounds.
+-  // All rendering and popup placement consume this same grid.
+-  if ((FormData->ScreenDimensions == NULL) &&
+-      !EFI_ERROR (ModernDisplayEnsureRenderer ()) &&
+-      (mModernRenderContext.Height >= 720))
+-  {
+-    mModernGridRows = MIN (gScreenDimensions.BottomRow, mModernRenderContext.Height / 32);
+-    gScreenDimensions.BottomRow = mModernGridRows;
++  // The serial console can expose 240 columns and 56 rows even at VGA.
++  // Keep the native browser, hotkeys and popups on one pixel-bounded grid.
++  if ((FormData->ScreenDimensions == NULL) && !EFI_ERROR (ModernDisplayEnsureRenderer ())) {
++    UINTN CellHeight = (mModernRenderContext.Height < 600) ? 22 :
++                       (mModernRenderContext.Height < 720) ? 25 : 28;
++    mModernGridRows    = MIN (gScreenDimensions.BottomRow, mModernRenderContext.Height / CellHeight);
++    mModernGridColumns = MIN (gScreenDimensions.RightColumn, mModernRenderContext.Width / 10);
++    gScreenDimensions.BottomRow   = mModernGridRows;
++    gScreenDimensions.RightColumn = mModernGridColumns;
+   }
+
+   //
+@@ -2208,9 +2224,12 @@
+ {
+   EFI_STRING  String;
+
+-  String = HiiGetString (HiiHandle, Token, NULL);
++  String = HiiGetString (HiiHandle, Token, (HiiHandle == mCDLStringPackHandle) ? ModernUiGetLanguage () : NULL);
    if (String == NULL) {
 -    String = AllocateCopyPool (StrSize (mLibUnknownString), mLibUnknownString);
 +    String = HiiGetString (HiiHandle, Token, "en-US");
@@ -487,6 +2402,46 @@
      ASSERT (String != NULL);
    }
 
+@@ -2673,7 +2692,6 @@
+   UINTN   TextY;
+   UINTN   TextMaxWidth;
+   UINTN   TextInset;
+-  UINTN   MeasuredWidth;
+   UINTN   Emitted;
+   CHAR16  *Printable;
+   EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Foreground;
+@@ -2715,7 +2733,7 @@
+         CharWidth = 2;
+         break;
+       default:
+-        PrintWidth += CharWidth;
++        PrintWidth += ((Buffer[Index] >= 0x2e80) && (Buffer[Index] < 0xfff0)) ? 2 : CharWidth;
+         TotalCount += 1;
+         break;
+     }
+@@ -2780,18 +2798,11 @@
+                      (DrawWidth * CellWidth - 4 - TextInset) :
+                      DrawWidth * CellWidth;
+       //
+-      // Width == 0 means the caller imposed no column constraint. The modern
+-      // proportional font advances wider than a text-grid cell, so a budget
+-      // derived from the character count would clip the caller's own string
+-      // (popups size themselves exactly to the text and were truncated as
+-      // "..."). Grow the budget to the measured text width so unconstrained
+-      // prints render in full.
++      // For unconstrained popup and hotkey strings, fit the ink to the
++      // remaining screen. Callers with an explicit column width own that lane.
+       //
+-      if (Width == 0) {
+-        MeasuredWidth = ModernUiMeasureText (Printable);
+-        if ((MeasuredWidth + 4) > TextMaxWidth) {
+-          TextMaxWidth = MeasuredWidth + 4;
+-        }
++      if ((Width == 0) && (TextX < mModernRenderContext.Width)) {
++        TextMaxWidth = MIN (MAX (TextMaxWidth, ModernUiMeasureText (Printable)), mModernRenderContext.Width - TextX);
+       }
+
+       ModernUiDrawTextFit (
 --- a/Library/ModernUiEngineLib/ModernUiEngineLib.c
 +++ b/Library/ModernUiEngineLib/ModernUiEngineLib.c
 @@ -499,6 +499,12 @@
@@ -502,6 +2457,15 @@
    SystemText = (SystemName[0] != L'\0') ? SystemName : GetPlatformName ();
 
    //
+@@ -624,7 +630,7 @@
+     return EFI_SUCCESS;
+   }
+
+-  TabY     = Rect.Y + ((Rect.Height > 52) ? (Rect.Height - 52) : 0);
++  TabY     = Rect.Y + ((Rect.Height > 34) ? (Rect.Height - 34) / 2 : 0);
+   TabWidth = Rect.Width / TabCount;
+   for (TabIndex = 0; TabIndex < TabCount; TabIndex++) {
+     X         = Rect.X + (TabIndex * TabWidth);
 --- a/Library/ModernUiLvglRendererLib/ModernUiRendererLib.c
 +++ b/Library/ModernUiLvglRendererLib/ModernUiRendererLib.c
 @@ -508,7 +508,8 @@
@@ -534,7 +2498,41 @@
    )
  {
    lv_layer_t           Layer;
-@@ -606,7 +611,9 @@
+@@ -568,7 +573,6 @@
+   lv_area_t            BgCoords;
+   lv_area_t            TextCoords;
+   int32_t              BottomY;
+-  UINTN                BltWidth;
+
+   if ((PixelWidth == 0) || (X >= mCanvasW) || (Y >= mCanvasH)) {
+     return EFI_SUCCESS;
+@@ -584,29 +588,24 @@
+   }
+
+   //
+-  // The background is painted at the layout-reserved run width (measured on
+-  // the 8 px cell model the callers expect), but the label is clipped to the
+-  // canvas right edge so LVGL's variable-width glyphs are not truncated. Any
+-  // overshoot into a neighbouring column is repainted by the caller's next
+-  // column draw. The BLT covers the wider of the two so glyph overshoot
+-  // reaches the screen.
++  // Confine both the LVGL draw and the GOP transfer to this measured run.
++  // Overpainting adjacent text is visible on transparent surfaces.
+   //
+   BgCoords.x1 = (int32_t)X;
+   BgCoords.y1 = (int32_t)Y;
+   BgCoords.x2 = (int32_t)(X + PixelWidth - 1);
+   BgCoords.y2 = BottomY;
+-
+-  TextCoords.x1 = (int32_t)X;
+-  TextCoords.y1 = (int32_t)Y;
+-  TextCoords.x2 = (int32_t)mCanvasW - 1;
+-  TextCoords.y2 = BottomY;
+
++  TextCoords = BgCoords;
+   lv_canvas_init_layer (mCanvas, &Layer);
++  Layer._clip_area = TextCoords;
+
    lv_draw_rect_dsc_init (&RectDsc);
    RectDsc.bg_color = ToLvColor (Background);
    RectDsc.bg_opa   = LV_OPA_COVER;
@@ -545,7 +2543,30 @@
 
    lv_draw_label_dsc_init (&LabelDsc);
    LabelDsc.text  = (const char *)Ascii;
-@@ -720,7 +727,7 @@
+@@ -614,20 +613,13 @@
+   LabelDsc.color = ToLvColor (Color);
+   LabelDsc.opa   = LV_OPA_COVER;
+   LabelDsc.align = LV_TEXT_ALIGN_LEFT;
++  LabelDsc.flag  = LV_TEXT_FLAG_EXPAND;
+   lv_draw_label (&Layer, &LabelDsc, &TextCoords);
+
+   lv_canvas_finish_layer (mCanvas, &Layer);
+
+   //
+-  // BLT enough width to carry glyph overshoot past the reserved cell width,
+-  // bounded by the canvas. ~60% slack covers Montserrat's wider caps.
+-  //
+-  BltWidth = PixelWidth + (PixelWidth * 3) / 5 + MODERN_UI_ASCII_CELL_WIDTH;
+-  if ((X + BltWidth) > mCanvasW) {
+-    BltWidth = mCanvasW - X;
+-  }
+-
+-  BltCanvasRegion (X, Y, BltWidth, MODERN_UI_TEXT_CELL_HEIGHT);
++  BltCanvasRegion (X, Y, PixelWidth, MODERN_UI_TEXT_CELL_HEIGHT);
+   return EFI_SUCCESS;
+ }
+
+@@ -720,7 +712,7 @@
              RunLen    = 0;
            }
 
@@ -554,7 +2575,7 @@
            if (EFI_ERROR (Status)) {
              ReturnStatus = Status;
            }
-@@ -778,7 +785,7 @@
+@@ -778,7 +770,7 @@
      Run16[RunLen] = L'\0';
      Ascii[RunLen] = '\0';
      RunWidth      = ModernUiMeasureText (Run16);
@@ -667,6 +2688,52 @@
  #define MODERN_SETUP_LANGUAGE_MAX_SIZE  16
 
  STATIC CHAR8    mActiveLanguage[MODERN_SETUP_LANGUAGE_MAX_SIZE];
+@@ -173,7 +174,7 @@
+   L"固件",
+   L"固件状态",
+   L"状态",
+-  L"Provider与平台状态",
++  L"平台与服务状态",
+   L"管理",
+   L"管理状态",
+   L"电源",
+@@ -183,13 +184,13 @@
+   L"资产",
+   L"只读平台资产摘要",
+   L"偏好设置",
+-  L"ModernSetupApp自有界面偏好",
++  L"主题与操作习惯",
+   L"高级设置",
+   L"DriverSample VFR桥接",
+   L"退出",
+   L"离开设置或重启",
+-  L"左/右：切换L1    上/下：切换L2    回车：进入内容    Esc：继续启动",
+-  L"上/下：选择    左/Esc：返回页面    回车：执行    Tab：切换焦点",
++  L"左右切换分类    上下切换页面    回车进入    Esc 继续启动",
++  L"上下选择    左键或 Esc 返回    回车执行    Tab 切换焦点",
+   L"固件厂商",
+   L"固件版本",
+   L"外形规格",
+@@ -223,8 +224,8 @@
+   L"系统状态",
+   L"ACPI表",
+   L"SMBIOS表",
+-  L"Memory Map",
+-  L"DXE句柄",
++  L"内存描述符",
++  L"DXE 句柄",
+   L"系统表",
+   L"管理",
+   L"IPMI",
+@@ -274,7 +275,7 @@
+   L"性能",
+   L"设置分类",
+   L"打开/回车",
+-  L"使用上/下选择，回车切换应用自有偏好。",
++  L"上下选择设置项，按回车修改。",
+   L"主题",
+   L"系统",
+   L"深色",
 @@ -551,7 +552,7 @@
    ZeroMem (VariableLanguage, sizeof (VariableLanguage));
    Status = gRT->GetVariable (
@@ -696,12 +2763,11 @@
                  AsciiStrSize (Normalized),
                  (VOID *)Normalized
                  );
--}
 +  if (!EFI_ERROR (Status)) {
 +    SetActiveLanguageBuffer (Normalized);
 +  }
 +  return Status;
-+}
+ }
 --- a/Library/ModernUiStringLib/ModernUiStringLib.inf
 +++ b/Library/ModernUiStringLib/ModernUiStringLib.inf
 @@ -30,7 +30,7 @@
@@ -715,9 +2781,20 @@
    gModernSetupPkgTokenSpaceGuid.PcdModernSetupDefaultLanguage
 --- a/Universal/ModernDisplayEngineDxe/FormDisplay.c
 +++ b/Universal/ModernDisplayEngineDxe/FormDisplay.c
-@@ -201,7 +201,10 @@
+@@ -12,6 +12,7 @@
+ **/
 
-   String = HiiGetString (HiiHandle, Token, NULL);
+ #include "FormDisplay.h"
++#include <ModernUi/ModernUiString.h>
+
+ //
+ // Search table for UiDisplayMenu()
+@@ -199,9 +200,12 @@
+ {
+   EFI_STRING  String;
+
+-  String = HiiGetString (HiiHandle, Token, NULL);
++  String = HiiGetString (HiiHandle, Token, (HiiHandle == gHiiHandle) ? ModernUiGetLanguage () : NULL);
    if (String == NULL) {
 -    String = AllocateCopyPool (StrSize (mUnknownString), mUnknownString);
 +    String = HiiGetString (HiiHandle, Token, "en-US");
@@ -727,6 +2804,78 @@
      ASSERT (String != NULL);
    }
 
+@@ -524,7 +528,7 @@
+         break;
+
+       default:
+-        GlyphOffset = GlyphOffset + *GlyphWidth;
++        GlyphOffset = (UINT16)(GlyphOffset + ModernFormCharColumns (InputString[*Index + StrOffset], *GlyphWidth));
+
+         //
+         // Record the last space info in this line. Will be used in rewind.
+@@ -556,7 +560,9 @@
+       //
+       // Roll back to last char in the line width.
+       //
+-      StrOffset--;
++      if (StrOffset > 1) {
++        StrOffset--;
++      }
+     }
+   }
+
+@@ -854,9 +860,10 @@
+     //
+     for ( ;
+           (String[Index] != NARROW_CHAR) && (String[Index] != WIDE_CHAR) && (String[Index] != 0);
+-          Index++, Count = Count + IncrementValue
++          Index++
+           )
+     {
++      Count += ModernFormCharColumns (String[Index], IncrementValue);
+     }
+
+     //
+@@ -2198,7 +2205,9 @@
+   //
+   SetDisplayAttribute (MenuOption, TRUE);
+   Length = GetStringWidth (String) / 2 - 1;
+-  PrintStringAtWithWidth (Col + Length, Row, L"", Width - Length);
++  if (Length < Width) {
++    PrintStringAtWithWidth (Col + Length, Row, L"", Width - Length);
++  }
+ }
+
+ /**
+@@ -2379,6 +2388,12 @@
+
+   StrCatS (CfmStr, MaxLen, gConfirmMsgEnd);
+
++  // CfUiHotKey repaints on cancel. Do not leave truncated statement and
++  // help text on either side of the centered confirmation.
++  ModernDisplayResetHighlightRowTracking ();
++  ClearLines (gStatementDimensions.LeftColumn, gStatementDimensions.RightColumn,
++              gStatementDimensions.TopRow, gStatementDimensions.BottomRow - 1, GetPopupColor ());
++
+   do {
+     CreateDialog (&Key, gEmptyString, CfmStr, gConfirmOpt, gEmptyString, NULL);
+   } while (((Key.UnicodeChar | UPPER_LOWER_CASE_OFFSET) != (gConfirmOptYes[0] | UPPER_LOWER_CASE_OFFSET)) &&
+@@ -4415,13 +4430,13 @@
+     //
+     HotKey.UnicodeChar = CHAR_NULL;
+     HotKey.ScanCode    = SCAN_F10;
+-    NewString          = HiiGetString (gHiiHandle, STRING_TOKEN (FUNCTION_TEN_STRING), NULL);
++    NewString          = HiiGetString (gHiiHandle, STRING_TOKEN (FUNCTION_TEN_STRING), ModernUiGetLanguage ());
+     ASSERT (NewString != NULL);
+     FormBrowserEx2->RegisterHotKey (&HotKey, BROWSER_ACTION_SUBMIT, 0, NewString);
+     FreePool (NewString);
+
+     HotKey.ScanCode = SCAN_F9;
+-    NewString       = HiiGetString (gHiiHandle, STRING_TOKEN (FUNCTION_NINE_STRING), NULL);
++    NewString       = HiiGetString (gHiiHandle, STRING_TOKEN (FUNCTION_NINE_STRING), ModernUiGetLanguage ());
+     ASSERT (NewString != NULL);
+     FormBrowserEx2->RegisterHotKey (&HotKey, BROWSER_ACTION_DEFAULT, EFI_HII_DEFAULT_CLASS_STANDARD, NewString);
+     FreePool (NewString);
 --- a/Universal/ModernDisplayEngineDxe/FormDisplayStr.uni
 +++ b/Universal/ModernDisplayEngineDxe/FormDisplayStr.uni
 @@ -22,116 +22,174 @@
@@ -844,7 +2993,7 @@
 +                                      #language zh-Hans  "退出"
                                         #language fr-FR  "exit"
  #string CONFIRM_OPTION                 #language en-US  "Press 'Y' to confirm, 'N'/'ESC' to ignore."
-+                                       #language zh-Hans  "按 'Y' 确认，'N'/'ESC' 忽略。"
++                                       #language zh-Hans  "Y 确认    N 或 Esc 返回"
                                         #language fr-FR  "Press 'Y' to confirm, 'N'/'ESC' to ignore."
  #string CONFIRM_OPTION_YES             #language en-US  "Y (y)"
 +                                      #language zh-Hans  "Y (y)"
@@ -906,7 +3055,20 @@
 +
 --- a/Library/ModernUiRendererLib/ModernUiRendererCommon.c
 +++ b/Library/ModernUiRendererLib/ModernUiRendererCommon.c
-@@ -96,2 +96,7 @@
+@@ -16,6 +16,9 @@
+ **/
+
+ #include <Uefi.h>
++#ifdef LV_CONF_INCLUDE_SIMPLE
++#include <lvgl/lvgl.h>
++#endif
+ #include <Library/BaseLib.h>
+ #include <Library/BaseMemoryLib.h>
+ #include <Library/DebugLib.h>
+@@ -93,6 +96,11 @@
+     return EFI_INVALID_PARAMETER;
+   }
+
 +#ifdef LOONGSON_KEEP_GOP_MODE
 +  // GraphicsConsole is already using the Education Pi monitor's boot timing.
 +  return EFI_SUCCESS;
@@ -914,3 +3076,269 @@
 +
    if ((Gop->Mode->Info->HorizontalResolution >= MODERN_UI_TARGET_WIDTH) &&
        (Gop->Mode->Info->VerticalResolution >= MODERN_UI_TARGET_HEIGHT))
+   {
+@@ -504,8 +512,7 @@
+ /**
+   Return the expected pixel width for a UCS-2 string.
+
+-  Built-in CJK glyphs are measured at their bitmap width. Other characters use
+-  the renderer's current ASCII cell width.
++  Use the canvas font advances for ASCII and the embedded CJK metrics for UCS-2.
+
+   @param[in] Text  Null-terminated UCS-2 string. Must not be NULL.
+
+@@ -530,6 +537,11 @@
+     Glyph = ModernUiFindBuiltinGlyph (Text[Index]);
+     if (ModernUiIsTextModeGraphicGlyph (Text[Index])) {
+       Width += MODERN_UI_GRAPHIC_CELL_WIDTH;
++#ifdef LV_CONF_INCLUDE_SIMPLE
++    } else if (Text[Index] <= 0x7f) {
++      UINT32 Next = Text[Index + 1] <= 0x7f ? Text[Index + 1] : 0;
++      Width += lv_font_get_glyph_width (LV_FONT_DEFAULT, Text[Index], Next);
++#endif
+     } else if (Glyph != NULL) {
+       Width += Glyph->Advance;
+     } else if (Text[Index] > 0x7F) {
+@@ -646,7 +658,7 @@
+   }
+
+   EllipsisWidth = ModernUiMeasureText (L"...");
+-  TargetWidth   = (MaxWidth > EllipsisWidth) ? (MaxWidth - EllipsisWidth) : MaxWidth;
++  TargetWidth   = (MaxWidth >= EllipsisWidth) ? (MaxWidth - EllipsisWidth) : MaxWidth;
+   CopyChars     = 0;
+   CurrentWidth  = 0;
+   Character[1]  = L'\0';
+--- a/Application/ModernSetupApp/ModernSetupAppCatalog.c
++++ b/Application/ModernSetupApp/ModernSetupAppCatalog.c
+@@ -336,6 +336,8 @@
+   if (Rows == 0 || Count == 0) {
+     return;
+   }
++  ModernUiDrawPanel (Ui, Panel, Theme);
++  ModernUiDrawFocusFrame (Ui, Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
+   // A language change elsewhere in the App must not leave cached help stale.
+   if (mLevel == 2 && mHelpChinese != CatalogChinese ()) {
+     CatalogBuildHelp (CatalogItem (mSelection));
+@@ -349,7 +351,7 @@
+   } else {
+     CatalogText (CatalogCategoryText (mModernSetupSettings[mCategories[mCategory]].Category), Heading, ARRAY_SIZE (Heading));
+   }
+-  ModernUiDrawText (Ui, Panel.X + 16, Panel.Y + 8, ModernSetupCatalogUi (L"< Back | Up/Down | Enter: inspect", L"< 返回 | 上下键 | Enter：查看"), Theme->AccentYellow, Theme->Background);
++  ModernUiDrawTextFit (Ui, Panel.X + 16, Panel.Y + 8, Panel.Width - 32, ModernSetupCatalogUi (L"< Back | Up/Down | Enter: inspect", L"< 返回    上下选择    回车查看"), Theme->AccentYellow, Theme->Background);
+   if (mLevel == 2) {
+     Item = CatalogItem (mSelection);
+     if (Item < MODERN_SETUP_SETTING_COUNT && CatalogNativeRoute (mModernSetupSettings[Item].Id) != 0) {
+@@ -358,13 +360,12 @@
+       StrCpyS (Heading, ARRAY_SIZE (Heading), ModernSetupCatalogUi (L"N/A | No native navigation mapped", L"N/A | 未关联原生配置入口"));
+     }
+   }
+-  ModernUiDrawText (Ui, Panel.X + 16, Panel.Y + 38, Heading, Theme->AccentYellow, Theme->Background);
++  ModernUiDrawTextFit (Ui, Panel.X + 16, Panel.Y + 38, Panel.Width - 32, Heading, Theme->AccentYellow, Theme->Background);
+   Width = MIN ((Panel.Width - 40) / (CatalogChinese () ? 18 : 8), 80);
+   for (Index = 0; Index < Rows; Index++) {
+     if (mLevel == 2) {
+       if (mNativeStatus[0] != L'\0' && Index == Rows - 1) {
+-        ModernUiDrawText (Ui, Panel.X + 16, Panel.Y + 64 + Index * 32, mNativeStatus, Theme->Warning, Theme->Background);
+-        continue;
++        break;
+       }
+       Offset = mHelpOffset + Index * Width;
+       if (Offset >= StrLen (mHelp)) {
+@@ -373,7 +374,7 @@
+       Length = MIN (Width, StrLen (mHelp) - Offset);
+       CopyMem (Text, mHelp + Offset, Length * sizeof (CHAR16));
+       Text[Length] = L'\0';
+-      ModernUiDrawText (Ui, Panel.X + 16, Panel.Y + 64 + Index * 32, Text, Theme->Text, Theme->Background);
++      ModernUiDrawTextFit (Ui, Panel.X + 16, Panel.Y + 64 + Index * 32, Panel.Width - 32, Text, Theme->Text, Theme->Background);
+       continue;
+     }
+     if (First + Index >= Count) {
+@@ -391,13 +392,13 @@
+   }
+   if (mLevel == 2) {
+     if (mNativeStatus[0] != L'\0') {
+-      ModernUiDrawText (Ui, Panel.X + 16, Panel.Y + 64 + (Rows - 1) * 32, mNativeStatus, Theme->Warning, Theme->Background);
++      ModernUiDrawTextFit (Ui, Panel.X + 16, Panel.Y + 64 + (Rows - 1) * 32, Panel.Width - 32, mNativeStatus, Theme->Warning, Theme->Background);
+     }
+     StrCpyS (Text, ARRAY_SIZE (Text), ModernSetupCatalogUi (L"< Scroll up", L"< 向上滚动"));
+   } else {
+     UnicodeSPrint (Text, sizeof (Text), ModernSetupCatalogUi (L"< Previous | %u-%u / %u", L"< 上一页 | %u-%u / %u"), First + 1, MIN (First + Rows, Count), Count);
+   }
+-  ModernUiDrawText (Ui, Panel.X + 16, Panel.Y + Panel.Height - 30, Text, Theme->AccentYellow, Theme->Background);
+-  ModernUiDrawText (Ui, Panel.X + Panel.Width / 2 + 16, Panel.Y + Panel.Height - 30,
++  ModernUiDrawTextFit (Ui, Panel.X + 16, Panel.Y + Panel.Height - 30, Panel.Width / 2 - 32, Text, Theme->AccentYellow, Theme->Background);
++  ModernUiDrawTextFit (Ui, Panel.X + Panel.Width / 2 + 16, Panel.Y + Panel.Height - 30, Panel.Width / 2 - 32,
+     (mLevel == 2) ? ModernSetupCatalogUi (L"Scroll down >", L"向下滚动 >") : ModernSetupCatalogUi (L"Next >", L"下一页 >"), Theme->AccentYellow, Theme->Background);
+ }
+--- a/Universal/ModernDisplayEngineDxe/InputHandler.c
++++ b/Universal/ModernDisplayEngineDxe/InputHandler.c
+@@ -1394,9 +1394,7 @@
+     OneOfOption = DISPLAY_QUESTION_OPTION_FROM_LINK (Link);
+
+     StringPtr = GetToken (OneOfOption->OptionOpCode->Option, gFormData->HiiHandle);
+-    if (StrLen (StringPtr) > PopUpWidth) {
+-      PopUpWidth = StrLen (StringPtr);
+-    }
++    PopUpWidth = MAX (PopUpWidth, GetStringWidth (StringPtr) / sizeof (CHAR16) - 1);
+
+     FreePool (StringPtr);
+     HiiValue.Type = OneOfOption->OptionOpCode->Type;
+@@ -1442,10 +1440,12 @@
+     TopOptionIndex = 0;
+   }
+
++  // The picker crosses both form columns. Clear complete lines once,
++  // including the help rail. CfUiSelect repaints the form after cancel.
++  ModernDisplayResetHighlightRowTracking ();
++  ClearLines (gStatementDimensions.LeftColumn, gStatementDimensions.RightColumn,
++              gStatementDimensions.TopRow, gStatementDimensions.BottomRow - 1, GetPopupColor ());
+   do {
+-    //
+-    // Clear that portion of the screen
+-    //
+     ClearLines (Start, End, Top, Bottom, GetPopupColor ());
+
+     //
+@@ -1509,11 +1509,11 @@
+         CurrentOption = OneOfOption;
+
+         gST->ConOut->SetAttribute (gST->ConOut, GetPickListColor ());
+-        PrintStringAt (Start + 2, Index2, StringPtr);
++        PrintStringAtWithWidth (Start + 2, Index2, StringPtr, PopUpWidth - 2);
+         gST->ConOut->SetAttribute (gST->ConOut, GetPopupColor ());
+       } else {
+         gST->ConOut->SetAttribute (gST->ConOut, GetPopupColor ());
+-        PrintStringAt (Start + 2, Index2, StringPtr);
++        PrintStringAtWithWidth (Start + 2, Index2, StringPtr, PopUpWidth - 2);
+       }
+
+       Index2++;
+--- a/Universal/ModernDisplayEngineDxe/SaveReview.c
++++ b/Universal/ModernDisplayEngineDxe/SaveReview.c
+@@ -229,7 +229,7 @@
+   MODERN_UI_RENDER_CONTEXT Ui;
+   MODERN_UI_INPUT_CONTEXT Input;
+   MODERN_UI_INPUT_EVENT Event;
+-  MODERN_UI_RECT Panel, Buttons[4], Cursor;
++  MODERN_UI_RECT Panel, Buttons[4], Cursor, Screen;
+   EFI_GRAPHICS_OUTPUT_BLT_PIXEL *Saved, CursorPixels[12 * 16];
+   REVIEW_LINE *Lines;
+   BOOLEAN *Seen;
+@@ -268,16 +268,21 @@
+   if (EFI_ERROR (Status)) { return Status; }
+   // The shared input adapter requires a keyboard for spurious pointer wakes.
+   if (Input.TextIn == NULL && Input.TextInEx == NULL) { return EFI_NOT_READY; }
+-  Panel.Width = MIN (Ui.Width - 48, 1120);
++  Panel.Width = MIN (Ui.Width - 48, 864);
+   Panel.Height = MIN (Ui.Height - 48, 800);
+   Panel.X = (Ui.Width - Panel.Width) / 2;
+-  Panel.Y = (Ui.Height - Panel.Height) / 2;
+   PerPage = (Panel.Height - 244) / REVIEW_LINE_HEIGHT;
+   Count = ReviewMakeLines (Snapshot, Chinese, Panel.Width - 40, NULL);
++  // Size a short review to the changes; keep the same viewport on every page.
++  PerPage = MIN (PerPage, MAX (3, Count));
++  Panel.Height = 244 + PerPage * REVIEW_LINE_HEIGHT;
++  Panel.Y = (Ui.Height - Panel.Height) / 2;
+   Pages = MAX (1, (Count + PerPage - 1) / PerPage);
+   Lines = AllocateZeroPool (MAX (1, Count) * sizeof (*Lines));
+   Seen = AllocateZeroPool (Pages * sizeof (*Seen));
+-  Saved = AllocatePool (Panel.Width * Panel.Height * sizeof (*Saved));
++  // Cover the whole form, including the native help and status strips.
++  Screen = (MODERN_UI_RECT){ 0, 0, Ui.Width, Ui.Height };
++  Saved = AllocatePool (Screen.Width * Screen.Height * sizeof (*Saved));
+   if (Lines == NULL || Seen == NULL || Saved == NULL) {
+     if (Lines != NULL) { FreePool (Lines); }
+     if (Seen != NULL) { FreePool (Seen); }
+@@ -285,7 +290,7 @@
+     return EFI_OUT_OF_RESOURCES;
+   }
+   ReviewMakeLines (Snapshot, Chinese, Panel.Width - 40, Lines);
+-  Status = ModernUiCaptureRect (&Ui, Panel, Saved);
++  Status = ModernUiCaptureRect (&Ui, Screen, Saved);
+   if (EFI_ERROR (Status)) { goto Free; }
+   for (I = 0; I < 4; I++) {
+     Buttons[I].Width = (Panel.Width - 64) / 4;
+@@ -301,7 +306,8 @@
+   PointerVisible = FALSE;
+   WasPressed = FALSE;
+   Confirm = FALSE;
+-  for (;;) {
++  Status = ModernUiFillRect (&Ui, Screen, ModernUiGetTheme ()->BackgroundBlack);
++  while (!EFI_ERROR (Status)) {
+     if (Redraw) {
+       if (CursorDrawn) {
+         Status = ModernUiRestoreRect (&Ui, Cursor, CursorPixels);
+@@ -323,7 +329,7 @@
+       Redraw = FALSE;
+     }
+     Status = ModernUiReadInput (&Input, &Event);
+-    if (Status == EFI_NOT_READY) { continue; }
++    if (Status == EFI_NOT_READY) { Status = EFI_SUCCESS; continue; }
+     if (EFI_ERROR (Status)) { break; }
+     Action = MAX_UINTN;
+     if (Event.Type == ModernUiInputEscape) { break; }
+@@ -379,7 +385,7 @@
+     RestoreStatus = ModernUiRestoreRect (&Ui, Cursor, CursorPixels);
+     if (EFI_ERROR (RestoreStatus)) { Status = RestoreStatus; }
+   }
+-  RestoreStatus = ModernUiRestoreRect (&Ui, Panel, Saved);
++  RestoreStatus = ModernUiRestoreRect (&Ui, Screen, Saved);
+   if (EFI_ERROR (RestoreStatus)) { Status = RestoreStatus; }
+   if (!EFI_ERROR (Status) && Confirm) { *Decision = ModernSetupConfirmSave; }
+ Free:
+--- a/Universal/ModernDisplayEngineDxe/FormDisplay.h
++++ b/Universal/ModernDisplayEngineDxe/FormDisplay.h
+@@ -271,6 +271,14 @@
+ //
+ // Screen definitions
+ //
++
++// Chinese HII translations commonly omit WIDE_CHAR directives. A full
++// 18-pixel glyph needs two columns on the 10-pixel graphical grid.
++STATIC inline UINTN
++ModernFormCharColumns (IN CHAR16 Character, IN UINTN DefaultWidth)
++{
++  return ((Character >= 0x2e80) && (Character < 0xfff0)) ? 2 : DefaultWidth;
++}
+
+ #define LEFT_SKIPPED_COLUMNS   3
+ #define SCROLL_ARROW_HEIGHT    1
+--- a/Application/ModernSetupApp/ModernSetupAppProvider.c
++++ b/Application/ModernSetupApp/ModernSetupAppProvider.c
+@@ -93,12 +93,12 @@
+ {
+   switch (State) {
+     case ModernSetupProviderHealthReady:
+-      return L"Ready";
++      return ModernSetupCatalogUi (L"Ready", L"就绪");
+     case ModernSetupProviderHealthDegraded:
+-      return L"Degraded";
++      return ModernSetupCatalogUi (L"Degraded", L"部分可用");
+     case ModernSetupProviderHealthNotReady:
+     default:
+-      return L"Not Ready";
++      return ModernSetupCatalogUi (L"Not Ready", L"未就绪");
+   }
+ }
+
+--- a/Universal/ModernDisplayEngineDxe/Popup.c
++++ b/Universal/ModernDisplayEngineDxe/Popup.c
+@@ -348,7 +348,7 @@
+         CharWidth = 2;
+         break;
+       default:
+-        StringWidth += CharWidth;
++        StringWidth += ModernFormCharColumns (String[StrOffset], CharWidth);
+         if (StringWidth >= MaxWidth) {
+           *Offset = StrOffset;
+           return;
+@@ -508,6 +508,9 @@
+   gST->ConOut->QueryMode (gST->ConOut, gST->ConOut->Mode->Mode, &Columns, &Rows);
+   // The graphical display library may use taller rows than the console grid.
+   // Keep message popups inside the same viewport as the displayed form.
++  if (gScreenDimensions.RightColumn != 0) {
++    Columns = MIN (Columns, gScreenDimensions.RightColumn);
++  }
+   if (gScreenDimensions.BottomRow != 0) {
+     Rows = MIN (Rows, gScreenDimensions.BottomRow);
+   }

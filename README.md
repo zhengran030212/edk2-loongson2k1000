@@ -4,6 +4,8 @@
 
 同一份板级固件在组合模拟中从官方 OpenWrt 25.12.6 的 USB 磁盘进入 root shell，从原版 ISO 进入 Debian 安装器和 Alpine 登录终端。板型匹配的两份公开 PMON、模拟器差异及复跑命令见[发行版启动验证](docs/DISTRO-BOOT.md)。
 
+2026-12-12 的[界面与 DDR3 复测](docs/DDR-LAYOUT.md)修复了小屏重叠、DDR 位宽、控制器参数和二级地址窗口。DEBUG 和 RELEASE 各在六种尺寸采集 174 张界面，独立 EFI 应用各完成两轮 1960 MiB 模型内存读写。
+
 ## 构建产物
 
 | 文件 | 用途 |
@@ -12,7 +14,7 @@
 | `QEMU_EFI.fd` 和 `QEMU_VARS.fd` | `OvmfPkg/LoongArchVirt` 对照固件和配套变量模板，使用通用 `virt` 机型 |
 | `ls2k1000-la.dtb` | 板级镜像内嵌的设备树 |
 
-板级复位入口在前 1 MiB 内运行。SEC 用寄存器完成早期串口、PLL 和 DDR 初始化，验证栈地址读写后进入 C。PEI 在 DDR 中通过 SPI 指令读取 `0x100000` 处的压缩 DXE 卷。默认卷包含显示、USB、SATA、NVMe、设置界面和 Shell。W25Q32 最后 576 KiB 用于变量及其容错写区。[芯片布局与读回](docs/FLASHING.md)
+板级复位入口在前 1 MiB 内运行。SEC 用寄存器完成早期串口、PLL 和 DDR 初始化，对低段和高段执行两轮 31 点非缓存自检并验证临时栈，随后进入 C。PEI 在 DDR 中通过 SPI 指令读取 `0x100000` 处的压缩 DXE 卷。默认卷包含显示、USB、SATA、NVMe、设置界面和 Shell。程序区后保留 64 KiB 诊断区，最后 576 KiB 用于变量及其容错写区。[芯片布局与读回](docs/FLASHING.md)
 
 ## 在 Linux 构建机上复现
 
@@ -82,9 +84,9 @@ LS2K_QEMU="$LS2K_QEMU" os/buildroot/run.sh "$board" "$HOME/ls2k-os/ls2k-buildroo
 | 高级 → 平台 | 进入教育派主频表单，查看 DDR3 训练目标、板上供电和早期串口。F10 保存前显示旧值和新值。核心电压由板上供电电路控制，表单显示其来源。 |
 | 主页与高级分类 | 查看系统和设备清单、固件服务、诊断和配置目录。CPU 温度读取 2K1000LA 采样寄存器，采样溢出或越界时显示不可用。 |
 
-![教育派模型 1920×1080 中文设置首页](docs/img/monitor-1920x1080.png)
+![教育派模型 1280×720 中文设置首页](docs/img/setup-home-720.png)
 
-[800×600 设置首页](docs/img/monitor-800x600.png) · [实际启动顺序](docs/img/modern-setup-boot.png) · [主频保存审阅](docs/img/modern-setup-review.png) · [本次移植和模拟验证](docs/MODERN-SETUP.md)
+[640×480 启动项](docs/img/setup-boot-480.png) · [主频菜单](docs/img/setup-choices-480.png) · [保存复核](docs/img/setup-review-480.png) · [复测方法与边界](docs/DDR-LAYOUT.md)
 
 九月的串口、供电和镜像记录保留作历史线索。各版本的验证级别以本次复核记录为准。[历史时间线](docs/BRINGUP.md) · [旧版交接](docs/HANDOVER.md)
 
