@@ -904,3 +904,13 @@
 +                                       #language zh-Hans  "信息"
                                         #language fr-FR  "INFO"
 +
+--- a/Library/ModernUiRendererLib/ModernUiRendererCommon.c
++++ b/Library/ModernUiRendererLib/ModernUiRendererCommon.c
+@@ -96,2 +96,7 @@
++#ifdef LOONGSON_KEEP_GOP_MODE
++  // GraphicsConsole is already using the Education Pi monitor's boot timing.
++  return EFI_SUCCESS;
++#endif
++
+   if ((Gop->Mode->Info->HorizontalResolution >= MODERN_UI_TARGET_WIDTH) &&
+       (Gop->Mode->Info->VerticalResolution >= MODERN_UI_TARGET_HEIGHT))

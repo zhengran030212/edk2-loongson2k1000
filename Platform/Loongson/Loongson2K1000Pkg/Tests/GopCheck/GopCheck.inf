@@ -1,0 +1,30 @@
+## @file
+#  USB-booted GOP consumer for the Education Pi display regression.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+[Defines]
+  INF_VERSION = 1.29
+  BASE_NAME = GopCheck
+  FILE_GUID = 54217ef1-02d8-42e8-be22-bffb0ded9346
+  MODULE_TYPE = UEFI_APPLICATION
+  ENTRY_POINT = UefiMain
+
+[Sources]
+  GopCheck.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  ModernSetupPkg/ModernSetupPkg.dec
+
+[LibraryClasses]
+  BaseMemoryLib
+  MemoryAllocationLib
+  ModernUiHardwareHealthDataLib
+  PrintLib
+  SerialPortLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+
+[Protocols]
+  gEfiGraphicsOutputProtocolGuid
+  gEfiPciIoProtocolGuid

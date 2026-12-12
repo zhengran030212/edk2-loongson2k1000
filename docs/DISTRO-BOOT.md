@@ -73,3 +73,21 @@ python3 os/distro-test/run.py buildroot \
 ```
 
 第一项在实际固件执行 SEC 后读取两个分频寄存器，并独立验证不同宽度的写入和复位。第二项登录 Buildroot，在来宾内核中读取板名、EFI 位宽和两个分频值，同时检查时钟驱动的告警。原厂单进程对照可用 README 中的 `scripts/test-qemu.py ls2k` 命令复跑。
+
+## OpenWrt 25.12.6
+
+现代设置前端的板级 RELEASE（SHA-256 `a994e4407c760db4118632890d2189a51c774c38e60275c592280dd4b8e90286`）从官方 ext4 EFI 磁盘的默认菜单进入了 OpenWrt root shell。它通过 EFI 设备树识别教育派，两个模拟 CPU 在线，ubus 可查询系统信息。板载 SPI0 在这个通用内核中未绑定驱动。启动介质的 USB 控制器由组合模型提供。[测试详情](MODERN-SETUP.md#openwrt-原版-efi-启动) · [OpenWrt 官方镜像](https://downloads.openwrt.org/releases/25.12.6/targets/loongarch64/generic/)
+
+先在 Linux 构建机准备前文的供体、组合模型和板级 RELEASE。以下命令使用一个新的工作目录保存原版磁盘和日志。运行器核对解压件的 SHA-256，并用一次性磁盘快照承接写入。
+
+```bash
+work=$(mktemp -d)
+name=openwrt-25.12.6-loongarch64-generic-generic-ext4-combined-efi.img.gz
+curl -fL "https://downloads.openwrt.org/releases/25.12.6/targets/loongarch64/generic/$name" -o "$work/$name"
+(cd "$work" && echo "c19891f0c04073c5e1f8481a774e1589ef157801f943444b13d8665933c4ea0d  $name" | sha256sum -c -)
+gzip -dc "$work/$name" > "$work/openwrt.img"
+python3 os/distro-test/run.py openwrt \
+  --fixture edu-qemu/build/qemu-system-loongarch64 \
+  --donor qemu/bin/qemu-system-loongarch64 --firmware UEFI.fd \
+  --disk "$work/openwrt.img" --output "$work/result"
+```

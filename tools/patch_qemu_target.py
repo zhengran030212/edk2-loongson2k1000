@@ -33,6 +33,7 @@ def patch(edk, extension):
                             f"!include {BOARD}/ModernSetupEngine.dsc.inc")
         text = replace_once(text, "[LibraryClasses.common]", "[LibraryClasses.common]\n" +
                             f"!include {BOARD}/ModernSetupLibraries.dsc.inc\n" +
+                            "  ModernUiHardwareHealthDataLib|ModernSetupPkg/Library/ModernUiHardwareHealthDataLib/ModernUiHardwareHealthDataLib.inf\n" +
                             f"  LoongsonBootLogLib|{BOARD}/Library/LoongsonBootLogLibNull/LoongsonBootLogLibNull.inf")
         text = replace_once(text, "OvmfPkg/Library/PlatformBootManagerLibLight/PlatformBootManagerLib.inf",
                             f"{BOARD}/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf")

@@ -4,7 +4,6 @@
   ModernUiDiagnosticsDataLib       | ModernSetupPkg/Library/ModernUiDiagnosticsDataLib/ModernUiDiagnosticsDataLib.inf
   ModernUiEngineLib                | ModernSetupPkg/Library/ModernUiEngineLib/ModernUiEngineLib.inf
   ModernUiFirmwareDataLib          | ModernSetupPkg/Library/ModernUiFirmwareDataLib/ModernUiFirmwareDataLib.inf
-  ModernUiHardwareHealthDataLib    | ModernSetupPkg/Library/ModernUiHardwareHealthDataLib/ModernUiHardwareHealthDataLib.inf
   ModernUiHiiBridgeLib             | ModernSetupPkg/Library/ModernUiHiiBridgeLib/ModernUiHiiBridgeLib.inf
   ModernUiInputLib                 | ModernSetupPkg/Library/ModernUiInputLib/ModernUiInputLib.inf
   ModernUiInventoryDataLib         | ModernSetupPkg/Library/ModernUiInventoryDataLib/ModernUiInventoryDataLib.inf

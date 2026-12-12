@@ -2,7 +2,7 @@
   Loongson 2K1000LA display (DC + SII9022A HDMI) GOP driver.
 
   Brings up the on-chip display controller (DC0 -> DVO0 -> SII9022A HDMI
-  transmitter on the Education Pi's I2C0 bus) at 1024x768-32@60, allocates a
+  transmitter on the Education Pi's I2C0 bus) using monitor timings, allocates a
   framebuffer, publishes EFI_GRAPHICS_OUTPUT_PROTOCOL and paints the
   platform boot logo so the panel/HDMI shows output from firmware on.
 
@@ -33,6 +33,7 @@
 #include <Protocol/PciEnumerationComplete.h>
 #include <Protocol/PciIo.h>
 
+#include "DisplayModes.h"
 #include "LoongsonLogo.h"
 
 
@@ -80,18 +81,12 @@
 #define SR_BUSY                 0x40
 #define SR_TIP                  0x02
 
-/* 1024x768@60 timing, verbatim from the PMON mode table */
-#define MODE_HR                 1024
-#define MODE_VR                 768
-#define MODE_HSS                1080
-#define MODE_HSE                1184
-#define MODE_HFL                1344
-#define MODE_VSS                769
-#define MODE_VSE                772
-#define MODE_VFL                795
-#define MODE_PCLK_KHZ           64110
-
-#define MODE_STRIDE             ((MODE_HR * 4 + 255) & ~255)   /* 4096 */
+#define DDC_ADDRESS             0x50
+#define SII_SYSTEM_CONTROL      0x1a
+#define SII_DDC_REQUEST         BIT2
+#define SII_DDC_GRANT           BIT1
+#define SII_DDC_BITS            (SII_DDC_REQUEST | SII_DDC_GRANT)
+#define SR_ARB_LOST             BIT5
 
 /* ---------------- state ---------------- */
 
@@ -99,8 +94,9 @@ STATIC UINT32           *mFrameBuffer;   /* identity mapping shared with GOP cli
 STATIC EFI_PHYSICAL_ADDRESS mFbPhys;     /* DC scanout address */
 STATIC UINTN             mDcBase;         /* uncached DC MMIO base */
 STATIC FRAME_BUFFER_CONFIGURE *mBltConfig;
-STATIC BOOLEAN          mDvo0Ready;
-STATIC BOOLEAN          mDvo1Ready;
+STATIC UINTN             mEncoderBase;    // uncached I2C base, or zero for DC only
+STATIC BOOLEAN           mEncoderUnresponsive;
+STATIC DISPLAY_MODES     mModes;
 
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL           mGop;
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE      mGopMode;
@@ -124,6 +120,7 @@ STATIC BOOLEAN I2cWaitClear (UINTN Base, UINT8 Mask)
     if ((I2cReadReg (Base, I2C_SR) & Mask) == 0) {
       return TRUE;
     }
+    gBS->Stall (2);
   }
   return FALSE;
 }
@@ -138,7 +135,7 @@ STATIC BOOLEAN I2cSend (UINTN Base, UINT8 Byte, UINT8 Command)
 {
   I2cWriteReg (Base, I2C_TXR, Byte);
   I2cWriteReg (Base, I2C_CR, Command | CR_WRITE);
-  return I2cWaitClear (Base, SR_TIP) && ((I2cReadReg (Base, I2C_SR) & SR_NOACK) == 0);
+  return I2cWaitClear (Base, SR_TIP) && ((I2cReadReg (Base, I2C_SR) & (SR_NOACK | SR_ARB_LOST)) == 0);
 }
 
 STATIC VOID LsI2cInit (UINTN Base)
@@ -149,31 +146,98 @@ STATIC VOID LsI2cInit (UINTN Base)
   I2cWriteReg (Base, I2C_CTR, 0x80);
 }
 
+STATIC BOOLEAN SiiWrite (UINTN Base, UINT8 Reg, CONST UINT8 *Bytes, UINTN Count)
+{
+  BOOLEAN Ok = I2cSend (Base, SII9022A_ADDR << 1, CR_START) && I2cSend (Base, Reg, 0);
+  for (UINTN I = 0; Ok && I < Count; ++I) {
+    Ok = I2cSend (Base, Bytes[I], 0);
+  }
+  return I2cStop (Base) && Ok;
+}
+
 STATIC BOOLEAN SiiWrite8 (UINTN Base, UINT8 Reg, UINT8 Val)
 {
-  BOOLEAN Sent = I2cSend (Base, SII9022A_ADDR << 1, CR_START) &&
-                 I2cSend (Base, Reg, 0) && I2cSend (Base, Val, 0);
-  return I2cStop (Base) && Sent;
+  return SiiWrite (Base, Reg, &Val, 1);
+}
+
+STATIC BOOLEAN I2cReadBytes (UINTN Base, UINT8 Address, UINT8 Offset, UINT8 *Bytes, UINTN Count)
+{
+  BOOLEAN Ok = I2cSend (Base, Address << 1, CR_START) && I2cSend (Base, Offset, 0) &&
+               I2cSend (Base, (Address << 1) | 1, CR_START);
+  for (UINTN I = 0; Ok && I < Count; ++I) {
+    I2cWriteReg (Base, I2C_CR, CR_READ | ((I + 1 == Count) ? CR_ACK : 0));
+    Ok = I2cWaitClear (Base, SR_TIP) && ((I2cReadReg (Base, I2C_SR) & SR_ARB_LOST) == 0);
+    if (Ok) {
+      Bytes[I] = I2cReadReg (Base, I2C_RXR);
+    }
+  }
+  return I2cStop (Base) && Ok;
 }
 
 STATIC BOOLEAN SiiRead8 (UINTN Base, UINT8 Reg, UINT8 *Val)
 {
-  BOOLEAN Ready = I2cSend (Base, SII9022A_ADDR << 1, CR_START) &&
-                  I2cSend (Base, Reg, 0) && I2cSend (Base, (SII9022A_ADDR << 1) | 1, CR_START);
-  if (Ready) {
-    I2cWriteReg (Base, I2C_CR, CR_READ | CR_ACK);  // NACK the final byte
-    Ready = I2cWaitClear (Base, SR_TIP);
-    if (Ready) {
-      *Val = I2cReadReg (Base, I2C_RXR);
+  return I2cReadBytes (Base, SII9022A_ADDR, Reg, Val, 1);
+}
+
+STATIC BOOLEAN WaitDdc (UINTN Base, UINT8 Mask, UINT8 Expected, UINT8 *Control)
+{
+  for (UINTN Poll = 0; Poll < 100; ++Poll) {
+    if (!SiiRead8 (Base, SII_SYSTEM_CONTROL, Control)) {
+      return FALSE;
+    }
+    if ((*Control & Mask) == Expected) {
+      return TRUE;
+    }
+    gBS->Stall (2000);
+  }
+  return FALSE;
+}
+
+STATIC BOOLEAN ReleaseDdc (UINTN Base)
+{
+  UINT8 Control;
+  // The SiI902x needs a bus-free interval after downstream STOP.
+  gBS->Stall (30);
+  for (UINTN Try = 0; Try < 5; ++Try) {
+    if (SiiRead8 (Base, SII_SYSTEM_CONTROL, &Control) &&
+        SiiWrite8 (Base, SII_SYSTEM_CONTROL, Control & ~SII_DDC_BITS) &&
+        WaitDdc (Base, SII_DDC_BITS, 0, &Control)) {
+      return TRUE;
+    }
+    gBS->Stall (1000);
+  }
+  return FALSE;
+}
+
+STATIC VOID ReadMonitor (UINTN Base)
+{
+  UINT8 BaseBlock[EDID_BLOCK_SIZE], Extension[EDID_BLOCK_SIZE], Control;
+  BOOLEAN Valid = FALSE;
+  BOOLEAN HaveExtension = FALSE;
+
+  if (!SiiRead8 (Base, SII_SYSTEM_CONTROL, &Control)) {
+    return;
+  }
+  if (SiiWrite8 (Base, SII_SYSTEM_CONTROL, Control | SII_DDC_REQUEST) &&
+      WaitDdc (Base, SII_DDC_BITS, SII_DDC_BITS, &Control) &&
+      SiiWrite8 (Base, SII_SYSTEM_CONTROL, Control)) {
+    gBS->Stall (30);
+    Valid = I2cReadBytes (Base, DDC_ADDRESS, 0, BaseBlock, sizeof (BaseBlock)) &&
+            ValidEdidBase (BaseBlock);
+    if (Valid && (BaseBlock[126] != 0)) {
+      gBS->Stall (30);
+      HaveExtension = I2cReadBytes (Base, DDC_ADDRESS, EDID_BLOCK_SIZE, Extension, sizeof (Extension));
     }
   }
-  return I2cStop (Base) && Ready;
+  if (ReleaseDdc (Base) && Valid) {
+    GetMonitorModes (&mModes, BaseBlock, HaveExtension ? Extension : NULL);
+  }
 }
 
 STATIC BOOLEAN Sii9022aInit (UINTN PhysicalBase)
 {
   UINTN Base = LS_MMIO_UNCACHED (PhysicalBase);
-  UINT8 Id0, Id1, Id2, Power, Control;
+  UINT8 Id0, Id1, Id2, Power;
   LsI2cInit (Base);
   if (!SiiWrite8 (Base, 0xc7, 0) || !SiiRead8 (Base, 0x1b, &Id0) ||
       !SiiRead8 (Base, 0x1c, &Id1) || !SiiRead8 (Base, 0x1d, &Id2)) {
@@ -184,8 +248,7 @@ STATIC BOOLEAN Sii9022aInit (UINTN PhysicalBase)
     DEBUG ((DEBUG_WARN, "%a: SII9022A ID %02x %02x %02x\n", __func__, Id0, Id1, Id2));
     return FALSE;
   }
-  if (!SiiRead8 (Base, 0x1e, &Power) || !SiiWrite8 (Base, 0x1e, Power & ~3) ||
-      !SiiRead8 (Base, 0x1a, &Control) || !SiiWrite8 (Base, 0x1a, Control & ~BIT4)) {
+  if (!SiiRead8 (Base, 0x1e, &Power) || !SiiWrite8 (Base, 0x1e, Power & ~3)) {
     return FALSE;
   }
 
@@ -227,40 +290,17 @@ STATIC BOOLEAN ConfigPixPll (UINTN Base, UINTN Loopc, UINTN Frefc, UINTN Pstdiv)
   return FALSE;
 }
 
-/**
-  Search pixel PLL parameters (PMON cal_freq, kHz domain).
-**/
-STATIC BOOLEAN CalPixPll (UINT32 PixclockKHz, OUT UINTN *Loopc, OUT UINTN *Frefc, OUT UINTN *Pstdiv)
+STATIC UINT32 Stride (CONST DISPLAY_TIMING *T)
 {
-  UINTN       A, B, C;
-  UINT64      Min;
-  UINTN       Pst, Refc, Loop;
-  BOOLEAN     Found = FALSE;
-
-  Min = 1000;
-  for (Pst = 1; Pst < 64; Pst++) {
-    A = (UINTN)PixclockKHz * Pst;
-    for (Refc = 3; Refc < 6; Refc++) {
-      for (Loop = 24; Loop < 161; Loop++) {
-        if ((Loop < 12 * Refc) || (Loop > 32 * Refc)) {
-          continue;
-        }
-        B = 100000UL * Loop / Refc;
-        C = (A > B) ? (A - B) : (B - A);
-        if (C < Min) {
-          Min   = C;
-          *Pstdiv = Pst;
-          *Loopc  = Loop;
-          *Frefc  = Refc;
-          Found   = TRUE;
-        }
-      }
-    }
-  }
-  return Found;
+  return ALIGN_VALUE ((UINT32)T->Width * sizeof (UINT32), 256);
 }
 
-STATIC VOID ConfigPipe (UINTN Pipe, EFI_PHYSICAL_ADDRESS FbPhys)
+STATIC UINTN FrameSize (CONST DISPLAY_TIMING *T)
+{
+  return (UINTN)Stride (T) * T->Height;
+}
+
+STATIC VOID ConfigPipe (UINTN Pipe, EFI_PHYSICAL_ADDRESS FbPhys, CONST DISPLAY_TIMING *T)
 {
   UINTN  Base = mDcBase + Pipe;
 
@@ -271,103 +311,179 @@ STATIC VOID ConfigPipe (UINTN Pipe, EFI_PHYSICAL_ADDRESS FbPhys)
   MmioWrite32 (Base + OF_PAN_CONFIG, 0x80001311);
   MmioWrite32 (Base + OF_PAN_TIMING, 0x00000000);
 
-  MmioWrite32 (Base + OF_HDISPLAY, (MODE_HFL << 16) | MODE_HR);
-  MmioWrite32 (Base + OF_HSYNC, 0x40000000u | (MODE_HSE << 16) | MODE_HSS);
-  MmioWrite32 (Base + OF_VDISPLAY, (MODE_VFL << 16) | MODE_VR);
-  MmioWrite32 (Base + OF_VSYNC, 0x40000000u | (MODE_VSE << 16) | MODE_VSS);
+  MmioWrite32 (Base + OF_HDISPLAY, ((UINT32)T->HTotal << 16) | T->Width);
+  MmioWrite32 (Base + OF_HSYNC, BIT30 | (T->HNegative ? BIT31 : 0) | ((UINT32)T->HEnd << 16) | T->HStart);
+  MmioWrite32 (Base + OF_VDISPLAY, ((UINT32)T->VTotal << 16) | T->Height);
+  MmioWrite32 (Base + OF_VSYNC, BIT30 | (T->VNegative ? BIT31 : 0) | ((UINT32)T->VEnd << 16) | T->VStart);
 
-  MmioWrite32 (Base + OF_BUF_STRIDE, MODE_STRIDE);
+  MmioWrite32 (Base + OF_BUF_STRIDE, Stride (T));
   /* Start 32bpp scanout after both buffer addresses, stride and timings are valid. */
   MmioWrite32 (Base + OF_BUF_CONFIG, 0x00100104);
 }
 
+STATIC BOOLEAN SiiSetVideo (CONST DISPLAY_MODE *Mode)
+{
+  CONST DISPLAY_TIMING *T = &Mode->Timing;
+  UINT32 Pixels = (UINT32)T->HTotal * T->VTotal;
+  UINT16 Clock = (UINT16)((Mode->ClockKHz + 5) / 10);
+  UINT8 Control;
+  // SiI9022A TPI 0x00..0x07: clock in 10 kHz, Hz, total pixels and total lines.
+  UINT8 Video[] = {
+    (UINT8)Clock, (UINT8)(Clock >> 8), (UINT8)((Mode->ClockKHz * 1000 + Pixels / 2) / Pixels), 0,
+    (UINT8)T->HTotal, (UINT8)(T->HTotal >> 8), (UINT8)T->VTotal, (UINT8)(T->VTotal >> 8)
+  };
+  // Firmware sends RGB video in DVI-compatible mode, no audio or InfoFrames.
+  // Program the 1x, 24-bit falling-edge input after leaving TMDS power-down.
+  return SiiRead8 (mEncoderBase, SII_SYSTEM_CONTROL, &Control) &&
+         SiiWrite8 (mEncoderBase, SII_SYSTEM_CONTROL, Control & ~(BIT4 | BIT3 | BIT0)) &&
+         SiiWrite (mEncoderBase, 0, Video, sizeof (Video)) &&
+         SiiWrite8 (mEncoderBase, 8, 0x60) && SiiWrite8 (mEncoderBase, 9, 0) &&
+         SiiWrite8 (mEncoderBase, 10, 0) && SiiWrite8 (mEncoderBase, 0x19, 0);
+}
+
+STATIC VOID StopScanout (VOID)
+{
+  MmioWrite32 (mDcBase + DC_DVO0_OFF + OF_BUF_CONFIG, 0);
+  MmioWrite32 (mDcBase + DC_DVO1_OFF + OF_BUF_CONFIG, 0);
+}
+
+STATIC EFI_STATUS ApplyMode (CONST DISPLAY_MODE *Mode)
+{
+  BOOLEAN Dvo0, Dvo1;
+
+  StopScanout ();
+  Dvo0 = ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK0_CTRL0), Mode->Loop, Mode->Ref, Mode->Post);
+  Dvo1 = (mEncoderBase != LS_MMIO_UNCACHED (LS2K_I2C0_BASE)) &&
+         ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK1_CTRL0), Mode->Loop, Mode->Ref, Mode->Post);
+  if ((!Dvo0 && !Dvo1) || ((mEncoderBase == LS_MMIO_UNCACHED (LS2K_I2C1_BASE)) && !Dvo1)) {
+    return EFI_TIMEOUT;
+  }
+  if (Dvo0) {
+    ConfigPipe (DC_DVO0_OFF, mFbPhys, &Mode->Timing);
+  }
+  if (Dvo1) {
+    ConfigPipe (DC_DVO1_OFF, mFbPhys, &Mode->Timing);
+  }
+  DEBUG ((DEBUG_INFO, "%a: pixel outputs DVO0=%u DVO1=%u\n", __func__, Dvo0, Dvo1));
+  if ((mEncoderBase != 0) && !mEncoderUnresponsive && !SiiSetVideo (Mode)) {
+    return EFI_DEVICE_ERROR;
+  }
+  return EFI_SUCCESS;
+}
+
 /* ---------------- logo ---------------- */
 
-/**
-  Paint the boot logo centered on the framebuffer (2x nearest scaling of
-  the 512x256 source so it fills 1024x512 of the 1024x768 panel).
-**/
-STATIC VOID PaintLogo (VOID)
+STATIC VOID PaintLogo (CONST DISPLAY_TIMING *T)
 {
-  UINT32  Y;
-  UINT32  X;
-  UINT32  OffX = 0;
-  UINT32  OffY = (MODE_VR - LOGO_HEIGHT * 2) / 2;
+  UINT32 Scale = MIN (2u, MIN (T->Width / LOGO_WIDTH, T->Height / LOGO_HEIGHT));
+  UINT32 Pitch = Stride (T) / sizeof (UINT32);
+  UINT32 OffX = (T->Width - LOGO_WIDTH * Scale) / 2;
+  UINT32 OffY = (T->Height - LOGO_HEIGHT * Scale) / 2;
+  UINT32 X, Y;
 
   //
   // Dark navy backdrop matching the logo artwork.
   //
-  for (Y = 0; Y < MODE_VR; Y++) {
-    UINT32  *Line = mFrameBuffer + (UINTN)Y * (MODE_STRIDE / 4);
-    UINT8   T     = (UINT8)(Y * 255 / MODE_VR);
+  for (Y = 0; Y < T->Height; Y++) {
+    UINT32  *Line = mFrameBuffer + (UINTN)Y * Pitch;
+    UINT8   Shade = (UINT8)(Y * 255 / T->Height);
     UINT32  Pix   = 0xFF000000u |
-                    ((UINT32)(10 + (34 - 10) * T / 255) << 16) |
-                    ((UINT32)(14 + (26 - 14) * T / 255) << 8) |
-                    (UINT32)(38 + (90 - 38) * T / 255);
-    for (X = 0; X < MODE_HR; X++) {
+                    ((UINT32)(10 + (34 - 10) * Shade / 255) << 16) |
+                    ((UINT32)(14 + (26 - 14) * Shade / 255) << 8) |
+                    (UINT32)(38 + (90 - 38) * Shade / 255);
+    for (X = 0; X < T->Width; X++) {
       Line[X] = Pix;
     }
   }
 
-  for (Y = 0; Y < LOGO_HEIGHT; Y++) {
-    CONST UINT32  *Src = &mLoongsonLogo[Y * LOGO_WIDTH];
-    UINT32        *Dst = mFrameBuffer + (UINTN)(OffY + Y * 2) * (MODE_STRIDE / 4) + OffX;
-    for (X = 0; X < LOGO_WIDTH; X++) {
-      UINT32  Pix = Src[X];
-      UINT32  R   = (Pix >> 16) & 0xff;
-      UINT32  G   = (Pix >> 8) & 0xff;
-      UINT32  B   = Pix & 0xff;
-      UINT32  Out = (R << 16) | (G << 8) | B;
-      Dst[X * 2]        = Out;
-      Dst[X * 2 + 1]    = Out;
-      Dst[(MODE_STRIDE / 4) + X * 2]     = Out;
-      Dst[(MODE_STRIDE / 4) + X * 2 + 1] = Out;
+  for (Y = 0; Y < LOGO_HEIGHT * Scale; ++Y) {
+    CONST UINT32 *Src = &mLoongsonLogo[(Y / Scale) * LOGO_WIDTH];
+    UINT32 *Dst = mFrameBuffer + (UINTN)(OffY + Y) * Pitch + OffX;
+    for (X = 0; X < LOGO_WIDTH * Scale; ++X) {
+      Dst[X] = Src[X / Scale] & 0x00ffffff;
     }
   }
-
   MemoryFence ();
 }
 
 /* ---------------- GOP ---------------- */
 
+STATIC VOID ModeInfo (CONST DISPLAY_TIMING *T, EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *Info)
+{
+  ZeroMem (Info, sizeof (*Info));
+  Info->HorizontalResolution = T->Width;
+  Info->VerticalResolution = T->Height;
+  Info->PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
+  Info->PixelsPerScanLine = Stride (T) / sizeof (UINT32);
+}
+
 STATIC EFI_STATUS EFIAPI
 GopQueryMode (
-  IN  EFI_GRAPHICS_OUTPUT_PROTOCOL                   *This,
-  IN  UINT32                                         ModeNumber,
-  OUT UINTN                                          *SizeOfInfo,
-  OUT EFI_GRAPHICS_OUTPUT_MODE_INFORMATION           **Info
+  IN  EFI_GRAPHICS_OUTPUT_PROTOCOL           *This,
+  IN  UINT32                                 ModeNumber,
+  OUT UINTN                                  *SizeOfInfo,
+  OUT EFI_GRAPHICS_OUTPUT_MODE_INFORMATION   **Info
   )
 {
-  if ((Info == NULL) || (SizeOfInfo == NULL) || (ModeNumber >= 1)) {
+  if ((This == NULL) || (Info == NULL) || (SizeOfInfo == NULL) || (ModeNumber >= mModes.Count)) {
     return EFI_INVALID_PARAMETER;
   }
-
-  *SizeOfInfo = sizeof (mGopInfo);
-  *Info       = AllocateCopyPool (sizeof (mGopInfo), &mGopInfo);
+  *Info = AllocatePool (sizeof (**Info));
   if (*Info == NULL) {
     return EFI_OUT_OF_RESOURCES;
   }
-
+  ModeInfo (&mModes.Items[ModeNumber].Timing, *Info);
+  *SizeOfInfo = sizeof (**Info);
   return EFI_SUCCESS;
 }
 
 STATIC EFI_STATUS EFIAPI
-GopSetMode (IN EFI_GRAPHICS_OUTPUT_PROTOCOL  *This, IN UINT32  ModeNumber)
+GopSetMode (IN EFI_GRAPHICS_OUTPUT_PROTOCOL *This, IN UINT32 ModeNumber)
 {
-  if (ModeNumber >= 1) {
+  EFI_GRAPHICS_OUTPUT_MODE_INFORMATION Info;
+  FRAME_BUFFER_CONFIGURE *NewConfig;
+  UINTN ConfigSize = 0;
+  EFI_STATUS Status;
+
+  if (ModeNumber >= mModes.Count) {
     return EFI_UNSUPPORTED;
   }
-
+  if (ModeNumber != mGopMode.Mode) {
+    CONST DISPLAY_MODE *Mode = &mModes.Items[ModeNumber];
+    ModeInfo (&Mode->Timing, &Info);
+    Status = FrameBufferBltConfigure (mFrameBuffer, &Info, NULL, &ConfigSize);
+    if (Status != RETURN_BUFFER_TOO_SMALL) {
+      return Status;
+    }
+    NewConfig = AllocatePool (ConfigSize);
+    if (NewConfig == NULL) {
+      return EFI_OUT_OF_RESOURCES;
+    }
+    Status = FrameBufferBltConfigure (mFrameBuffer, &Info, NewConfig, &ConfigSize);
+    if (EFI_ERROR (Status)) {
+      FreePool (NewConfig);
+      return Status;
+    }
+    Status = ApplyMode (Mode);
+    if (EFI_ERROR (Status)) {
+      FreePool (NewConfig);
+      if ((mGopMode.Mode >= mModes.Count) || EFI_ERROR (ApplyMode (&mModes.Items[mGopMode.Mode]))) {
+        StopScanout ();
+        mGopMode.Mode = MAX_UINT32;
+        mGopMode.FrameBufferSize = 0;
+      }
+      return Status;
+    }
+    if (mBltConfig != NULL) {
+      FreePool (mBltConfig);
+    }
+    mBltConfig = NewConfig;
+    mGopInfo = Info;
+    mGopMode.Mode = ModeNumber;
+    mGopMode.FrameBufferSize = FrameSize (&Mode->Timing);
+  }
   ZeroMem (mFrameBuffer, mGopMode.FrameBufferSize);
   MemoryFence ();
-  if (mDvo0Ready) {
-    ConfigPipe (DC_DVO0_OFF, mFbPhys);
-  }
-  if (mDvo1Ready) {
-    ConfigPipe (DC_DVO1_OFF, mFbPhys);
-  }
-
-  mGopMode.Mode = 0;
   return EFI_SUCCESS;
 }
 
@@ -386,16 +502,22 @@ GopBlt (
   )
 {
   EFI_STATUS Status;
-  if ((Width == 0) || (Height == 0) || (Width > MODE_HR) || (Height > MODE_VR) ||
+  if (mGopMode.Mode >= mModes.Count) {
+    return EFI_NOT_STARTED;
+  }
+  if (BltOperation >= EfiGraphicsOutputBltOperationMax) {
+    return EFI_INVALID_PARAMETER;
+  }
+  if ((Width == 0) || (Height == 0) || (Width > mGopInfo.HorizontalResolution) || (Height > mGopInfo.VerticalResolution) ||
       ((BltOperation != EfiBltVideoToVideo) && (BltBuffer == NULL))) {
     return EFI_INVALID_PARAMETER;
   }
   if (((BltOperation == EfiBltVideoToVideo) || (BltOperation == EfiBltVideoToBltBuffer)) &&
-      ((SourceX > MODE_HR - Width) || (SourceY > MODE_VR - Height))) {
+      ((SourceX > mGopInfo.HorizontalResolution - Width) || (SourceY > mGopInfo.VerticalResolution - Height))) {
     return EFI_INVALID_PARAMETER;
   }
   if ((BltOperation != EfiBltVideoToBltBuffer) &&
-      ((DestinationX > MODE_HR - Width) || (DestinationY > MODE_VR - Height))) {
+      ((DestinationX > mGopInfo.HorizontalResolution - Width) || (DestinationY > mGopInfo.VerticalResolution - Height))) {
     return EFI_INVALID_PARAMETER;
   }
   Status = FrameBufferBlt (mBltConfig, BltBuffer, BltOperation, SourceX, SourceY,
@@ -442,12 +564,10 @@ LoongsonDisplayDxeEntryPoint (
 {
   EFI_STATUS  Status;
   UINT32      Bar0;
-  UINTN       ConfigSize = 0;
-  UINTN       Loopc, Frefc, Pstdiv;
   EFI_GCD_MEMORY_SPACE_DESCRIPTOR Descriptor;
   BOOLEAN     Uncached = FALSE;
-  BOOLEAN     EducationEncoder;
-  UINTN       FrameBytes = (UINTN)MODE_STRIDE * MODE_VR;
+  UINTN       FrameBytes;
+  DISPLAY_MODES Recovery = { 0 };
   EFI_HANDLE  Handle = FindDisplayController ();
 
   if (Handle == NULL) {
@@ -476,45 +596,38 @@ LoongsonDisplayDxeEntryPoint (
   mDcBase = LS_MMIO_UNCACHED (Bar0 & 0xfffffff0u);
 
   // Education Pi uses DVO0/I2C0. The PAI_UDB reference firmware uses I2C1.
-  EducationEncoder = Sii9022aInit (LS2K_I2C0_BASE);
-  if (EducationEncoder || Sii9022aInit (LS2K_I2C1_BASE)) {
+  if (Sii9022aInit (LS2K_I2C0_BASE)) {
+    mEncoderBase = LS_MMIO_UNCACHED (LS2K_I2C0_BASE);
+  } else if (Sii9022aInit (LS2K_I2C1_BASE)) {
+    mEncoderBase = LS_MMIO_UNCACHED (LS2K_I2C1_BASE);
+  }
+  if (mEncoderBase != 0) {
     LoongsonBootLogEvent (BOOTLOG_DXE_SII_FOUND, 0);
+    ReadMonitor (mEncoderBase);
   } else {
     DEBUG ((DEBUG_WARN, "%a: SII9022A unavailable on I2C0/I2C1, DC scanout only\n", __func__));
     LoongsonBootLogEvent (BOOTLOG_DXE_SII_MISSING, 0);
   }
-
-  if (!CalPixPll (MODE_PCLK_KHZ, &Loopc, &Frefc, &Pstdiv)) {
-    DEBUG ((DEBUG_ERROR, "%a: pixel PLL search failed\n", __func__));
-    return EFI_UNSUPPORTED;
+  GetRecoveryMode (&Recovery);
+  DEBUG ((DEBUG_INFO, "%a: EDID provides %u usable GOP mode(s)\n", __func__, mModes.Count));
+  if (mModes.Count == 0) {
+    mModes = Recovery;
   }
-
-  // Stop scanout before reprogramming PLLs. DVO1 is unconnected on the
-  // Education Pi. On other wiring, drive each usable output independently.
-  MmioWrite32 (mDcBase + DC_DVO0_OFF + OF_BUF_CONFIG, 0);
-  MmioWrite32 (mDcBase + DC_DVO1_OFF + OF_BUF_CONFIG, 0);
-  mDvo0Ready = ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK0_CTRL0), Loopc, Frefc, Pstdiv);
-  mDvo1Ready = !EducationEncoder &&
-               ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK1_CTRL0), Loopc, Frefc, Pstdiv);
-  if (!mDvo0Ready && !mDvo1Ready) {
-    DEBUG ((DEBUG_ERROR, "%a: no active pixel PLL\n", __func__));
-    return EFI_TIMEOUT;
+  // Reserve one low-memory scanout surface large enough for every published
+  // mode and for recovery. Map entire pages even when the pitch has padding.
+  UINTN RecoveryBytes = EFI_PAGES_TO_SIZE (EFI_SIZE_TO_PAGES (FrameSize (&Recovery.Items[0].Timing)));
+  FrameBytes = RecoveryBytes;
+  for (UINT32 N = 0; N < mModes.Count; ++N) {
+    FrameBytes = MAX (FrameBytes, EFI_PAGES_TO_SIZE (EFI_SIZE_TO_PAGES (FrameSize (&mModes.Items[N].Timing))));
   }
-  DEBUG ((DEBUG_INFO, "%a: pixel outputs DVO0=%u DVO1=%u\n", __func__, mDvo0Ready, mDvo1Ready));
-
-  //
-  // 1024x768x4 = 3 MiB scanout buffer.  Keep it in the low DRAM window
-  // (0x00200000-0x0F000000) like PMON, which parks its framebuffer at
-  // 0x05000000; the DC DMA path to the high window (0x90000000+) is not
-  // proven on this chip.
-  //
   mFbPhys = 0x0EFFFFFF;
-  Status  = gBS->AllocatePages (
-                   AllocateMaxAddress,
-                   EfiReservedMemoryType,  // OS may continue using the GOP framebuffer
-                   EFI_SIZE_TO_PAGES ((UINTN)MODE_STRIDE * MODE_VR),
-                   &mFbPhys
-                   );
+  Status = gBS->AllocatePages (AllocateMaxAddress, EfiReservedMemoryType, EFI_SIZE_TO_PAGES (FrameBytes), &mFbPhys);
+  if (EFI_ERROR (Status) && (FrameBytes > RecoveryBytes)) {
+    mModes = Recovery;
+    FrameBytes = RecoveryBytes;
+    mFbPhys = 0x0EFFFFFF;
+    Status = gBS->AllocatePages (AllocateMaxAddress, EfiReservedMemoryType, EFI_SIZE_TO_PAGES (FrameBytes), &mFbPhys);
+  }
   if (EFI_ERROR (Status)) {
     return Status;
   }
@@ -540,47 +653,49 @@ LoongsonDisplayDxeEntryPoint (
   }
   DEBUG ((DEBUG_INFO, "%a: scanout %a\n", __func__, Uncached ? "uncached" : "coherent"));
   mFrameBuffer = (UINT32 *)(UINTN)mFbPhys;
-  ZeroMem (mFrameBuffer, (UINTN)MODE_STRIDE * MODE_VR);
+  ZeroMem (mFrameBuffer, FrameBytes);
 
-  mGopInfo.Version                    = 0;
-  mGopInfo.HorizontalResolution       = MODE_HR;
-  mGopInfo.VerticalResolution         = MODE_VR;
-  mGopInfo.PixelFormat                = PixelBlueGreenRedReserved8BitPerColor;
-  mGopInfo.PixelsPerScanLine          = MODE_STRIDE / 4;
-  mGopInfo.PixelInformation.RedMask   = 0x00ff0000;
-  mGopInfo.PixelInformation.GreenMask = 0x0000ff00;
-  mGopInfo.PixelInformation.BlueMask  = 0x000000ff;
-  mGopInfo.PixelInformation.ReservedMask = 0xff000000;
-
-  mGopMode.MaxMode         = 1;
-  mGopMode.Mode            = 0;
+  mGopMode.Mode            = MAX_UINT32;
   mGopMode.Info            = &mGopInfo;
   mGopMode.SizeOfInfo      = sizeof (mGopInfo);
   mGopMode.FrameBufferBase = mFbPhys;
-  mGopMode.FrameBufferSize = (UINTN)MODE_STRIDE * MODE_VR;
-
   mGop.QueryMode = GopQueryMode;
   mGop.SetMode   = GopSetMode;
   mGop.Blt       = GopBlt;
   mGop.Mode      = &mGopMode;
 
-  Status = FrameBufferBltConfigure (mFrameBuffer, &mGopInfo, NULL, &ConfigSize);
-  if (Status == RETURN_BUFFER_TOO_SMALL) {
-    mBltConfig = AllocatePool (ConfigSize);
-    Status = (mBltConfig == NULL) ? EFI_OUT_OF_RESOURCES :
-             FrameBufferBltConfigure (mFrameBuffer, &mGopInfo, mBltConfig, &ConfigSize);
-  }
-  if (!EFI_ERROR (Status)) {
-    GopSetMode (&mGop, 0);
-    PaintLogo ();
-    Status = gBS->InstallMultipleProtocolInterfaces (
-                    &Handle, &gEfiGraphicsOutputProtocolGuid, &mGop, NULL);
-    if (EFI_ERROR (Status)) {
-      MmioWrite32 (mDcBase + DC_DVO0_OFF + OF_BUF_CONFIG, 0);
-      MmioWrite32 (mDcBase + DC_DVO1_OFF + OF_BUF_CONFIG, 0);
+  for (UINT32 N = 0; N < mModes.Count; ++N) {
+    Status = GopSetMode (&mGop, N);
+    if (!EFI_ERROR (Status)) {
+      break;
     }
+    DEBUG ((DEBUG_WARN, "%a: mode %u activation failed: %r\n", __func__, N, Status));
   }
   if (EFI_ERROR (Status)) {
+    mModes = Recovery;
+    Status = GopSetMode (&mGop, 0);
+  }
+  if (Status == EFI_DEVICE_ERROR) {
+    // The control bus disappeared after identification. Keep a recovery
+    // framebuffer and serial console even if the transmitter cannot be configured.
+    DEBUG ((DEBUG_WARN, "%a: encoder programming failed, recovery DC scanout only\n", __func__));
+    mEncoderUnresponsive = TRUE;
+    Status = GopSetMode (&mGop, 0);
+  }
+  if (!EFI_ERROR (Status)) {
+    mGopMode.MaxMode = mModes.Count;
+    PaintLogo (&mModes.Items[mGopMode.Mode].Timing);
+    // GraphicsConsole and UiApp must use the same boot timing as the DC,
+    // including when the preferred mode is smaller than another advertised mode.
+    PcdSet32S (PcdVideoHorizontalResolution, mGopInfo.HorizontalResolution);
+    PcdSet32S (PcdVideoVerticalResolution, mGopInfo.VerticalResolution);
+    PcdSet32S (PcdSetupVideoHorizontalResolution, mGopInfo.HorizontalResolution);
+    PcdSet32S (PcdSetupVideoVerticalResolution, mGopInfo.VerticalResolution);
+    Status = gBS->InstallMultipleProtocolInterfaces (
+                    &Handle, &gEfiGraphicsOutputProtocolGuid, &mGop, NULL);
+  }
+  if (EFI_ERROR (Status)) {
+    StopScanout ();
     LoongsonBootLogEvent (BOOTLOG_DXE_GOP_FAIL, (UINT32)Status);
     if (mBltConfig != NULL) {
       FreePool (mBltConfig);
@@ -590,7 +705,9 @@ LoongsonDisplayDxeEntryPoint (
     }
     return Status;
   }
-  LoongsonBootLogEvent (BOOTLOG_DXE_GOP_READY, ((UINT32)MODE_HR << 12) | (UINT32)MODE_VR);
-  DEBUG ((DEBUG_INFO, "%a: DC@%lx fb=%lx GOP ready (1024x768-32)\n", __func__, mDcBase, mFbPhys));
+  LoongsonBootLogEvent (BOOTLOG_DXE_GOP_READY, (mGopInfo.HorizontalResolution << 12) | mGopInfo.VerticalResolution);
+  DEBUG ((DEBUG_INFO, "%a: DC@%lx fb=%lx GOP ready (%ux%u-32), pitch %u, modes %u\n", __func__,
+          mDcBase, mFbPhys, mGopInfo.HorizontalResolution, mGopInfo.VerticalResolution,
+          mGopInfo.PixelsPerScanLine * 4, mModes.Count));
   return EFI_SUCCESS;
 }

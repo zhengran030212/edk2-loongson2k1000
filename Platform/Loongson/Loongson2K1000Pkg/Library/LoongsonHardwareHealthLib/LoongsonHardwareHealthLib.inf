@@ -1,0 +1,23 @@
+## @file
+#  LS2K1000LA thermal sensor for graphical setup.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+[Defines]
+  INF_VERSION = 1.29
+  BASE_NAME = LoongsonHardwareHealthLib
+  FILE_GUID = 42d14d8f-4e46-452d-8ced-84add8c2501d
+  MODULE_TYPE = BASE
+  LIBRARY_CLASS = ModernUiHardwareHealthDataLib|UEFI_APPLICATION
+
+[Sources]
+  LoongsonHardwareHealthLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  ModernSetupPkg/ModernSetupPkg.dec
+  Platform/Loongson/Loongson2K1000Pkg/Loongson2K1000Pkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  IoLib

@@ -9,16 +9,6 @@
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
 ##
 
-#
-# BOARD_MIN is passed on the command line (build -D BOARD_MIN=TRUE) for the
-# 1 MB image that fits the boot window.  The DSC needs its own default because
-# it is parsed separately from the FDF: without this the \$(BOARD_MIN) test in
-# the Components section below would fail on a build that does not pass it.
-#
-!ifndef BOARD_MIN
-  DEFINE BOARD_MIN = FALSE
-!endif
-
 ################################################################################
 #
 # Defines Section - statements that will be processed to create a Makefile.
@@ -52,7 +42,7 @@
   #
   # Disable deprecated APIs.
   #
-  GCC:*_*_*_CC_FLAGS = -D DISABLE_NEW_DEPRECATED_INTERFACES
+  GCC:*_*_*_CC_FLAGS = -D DISABLE_NEW_DEPRECATED_INTERFACES -DLOONGSON_KEEP_GOP_MODE
 
   #
   # Board DDR3 timing and geometry used by the register-only PMON sequence.
@@ -137,6 +127,7 @@
   SerializeVariablesLib            | OvmfPkg/Library/SerializeVariablesLib/SerializeVariablesLib.inf
   CustomizedDisplayLib             | Platform/Loongson/Loongson2K1000Pkg/Library/LoongsonSetupThemeLib/CustomizedDisplayLib.inf
 !include Platform/Loongson/Loongson2K1000Pkg/ModernSetupLibraries.dsc.inc
+  ModernUiHardwareHealthDataLib    | Platform/Loongson/Loongson2K1000Pkg/Library/LoongsonHardwareHealthLib/LoongsonHardwareHealthLib.inf
   DebugPrintErrorLevelLib          | MdePkg/Library/BaseDebugPrintErrorLevelLib/BaseDebugPrintErrorLevelLib.inf
   #
   # Progress log in the SPI NOR: works from SEC up, so early bring-up failures
@@ -375,6 +366,7 @@
 [PcdsDynamicDefault]
   gEfiMdeModulePkgTokenSpaceGuid.PcdEmuVariableNvStoreReserved         | 0
   gEfiMdeModulePkgTokenSpaceGuid.PcdPciDisableBusEnumeration           | FALSE
+  # Display DXE updates the console and setup modes after monitor discovery.
   gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution          | 1024
   gEfiMdeModulePkgTokenSpaceGuid.PcdVideoVerticalResolution            | 768
 
@@ -548,6 +540,9 @@
   MdeModulePkg/Logo/LogoDxe.inf
 
   MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
+!ifdef LS2K_GOP_TEST
+  Platform/Loongson/Loongson2K1000Pkg/Tests/GopCheck/GopCheck.inf
+!endif
 
 !if $(BOARD_MIN) == FALSE
 !include Platform/Loongson/Loongson2K1000Pkg/ModernSetupComponents.dsc.inc

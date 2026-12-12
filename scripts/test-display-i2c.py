@@ -73,8 +73,8 @@ class I2cBus:
             raise RuntimeError(f"I2C byte in flight, status {status:#x}")
         return not status & 0x80
 
-    def select(self):
-        ack = self.send(SII_ADDRESS << 1, 0x90)
+    def select(self, address=SII_ADDRESS):
+        ack = self.send(address << 1, 0x90)
         self.write(4, 0x40)
         return ack
 
@@ -98,24 +98,24 @@ def set_address(control, device, address):
         qmp(control, "qom-set", path=device, property=prop, value=value)
 
 
-def attach_registers(control, bus):
+def attach_registers(control, bus, address=SII_ADDRESS, original=0x22):
     # This vendor QEMU already has a DS1338 at 0x22 on each I2C controller.
     # Its battery-backed RAM covers registers 0x1a–0x1e. Move one onto the
     # expected address in this stopped VM. Verify the physical MMIO bus by ACK.
     bus.write(2, 0x80)
-    if bus.select():
-        raise RuntimeError("0x39 is already occupied in the model")
+    if bus.select(address):
+        raise RuntimeError(f"{address:#x} is already occupied in the model")
     root = "/machine/unattached"
     for child in qmp(control, "qom-list", path=root):
         if child["type"] != "child<ds1338>":
             continue
         path = f"{root}/{child['name']}"
-        if qmp(control, "qom-get", path=path, property="address") != 0x22:
+        if qmp(control, "qom-get", path=path, property="address") != original:
             continue
-        set_address(control, path, SII_ADDRESS)
-        if bus.select():
+        set_address(control, path, address)
+        if bus.select(address):
             return
-        set_address(control, path, 0x22)
+        set_address(control, path, original)
     raise RuntimeError("cannot attach register fixture to selected I2C bus")
 
 
@@ -210,7 +210,7 @@ def exercise(args, number, chip_id):
             or f"pixel outputs DVO0=1 DVO1={dvo1}".encode() not in data
         ):
             raise ValueError(f"unexpected encoder or output selection, see {trace}")
-        expected = {**initial, 0x1E: 0xA0, 0x1A: 0x08} if supported else initial
+        expected = {**initial, 0x1E: 0xA0, 0x1A: 0x00} if supported else initial
         observed = {reg: bus.register(reg) for reg in expected}
         if observed != expected:
             raise ValueError(f"expected {expected}, read {observed}")

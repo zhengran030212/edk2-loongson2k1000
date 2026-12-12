@@ -2,7 +2,7 @@
 
 目标是从复位向量启动双核 LA264、2 GiB DDR3 的教育派，并通过串口或 HDMI 进入 UEFI。板主反馈历次发布镜像均未能在这块板上正常开机。2026-12 的复核已在龙芯发布的 `ls2k` 模型上用全功能镜像进入 UEFI Shell、跨两次冷启动读回变量，并引导 Buildroot 进入 Linux 登录终端。实体板上电、DDR 训练和 HDMI 图像仍待验证。[复核记录](docs/REVIEW.md)
 
-同一份板级固件还在组合模拟中用未修改的发行版 ISO 进入 Debian 安装器和 Alpine 登录终端。板型匹配的两份公开 PMON、模拟器差异及复跑命令见[发行版启动验证](docs/DISTRO-BOOT.md)。
+同一份板级固件在组合模拟中从官方 OpenWrt 25.12.6 的 USB 磁盘进入 root shell，从原版 ISO 进入 Debian 安装器和 Alpine 登录终端。板型匹配的两份公开 PMON、模拟器差异及复跑命令见[发行版启动验证](docs/DISTRO-BOOT.md)。
 
 ## 构建产物
 
@@ -74,17 +74,17 @@ LS2K_QEMU="$LS2K_QEMU" os/buildroot/run.sh "$board" "$HOME/ls2k-os/ls2k-buildroo
 
 ## 中文 BIOS 设置
 
-开机倒计时时按 **F3**。全功能固件使用 ModernSetupPkg 1.2.0 的 LVGL 界面，保留原有的 F3 启动项。方向键切换分类，回车进入所选页面，Esc 返回。首页从固件设备树、内存映射和 GOP 读取板名、CPU、内存和分辨率。教育派 GOP 提供 1024×768，HDMI 发射器优先从 I²C0 探测。[上游项目](https://github.com/MarsDoge/ModernSetupPkg)
+开机倒计时时按 **F3**。全功能固件使用 ModernSetupPkg 1.2.0 的 LVGL 界面，保留原有的 F3 启动项。方向键切换分类，回车进入所选页面，Esc 返回。首页从固件设备树、内存映射和 GOP 读取板名、CPU、内存和分辨率。教育派通过 I²C0 的 SiI9022A 读取显示器 EDID，将可用的首选时序交给文本控制台与设置首页。已在板级模型验证 640×480 至 1920×1080，无有效显示器时回退到 1024×768。[上游项目](https://github.com/MarsDoge/ModernSetupPkg)
 
 | 页面 | 可执行的操作 |
 |---|---|
 | 启动 | 选择真实的 Boot####，按 N 设置一次性启动，C 清除，+ / - 调整默认顺序，回车启动。启动维护还提供文件启动、驱动和控制台设置。 |
-| 高级 → 平台 | 进入教育派主频表单，查看 DDR3 训练目标、板上供电和早期串口。F10 保存前显示旧值和新值。 |
-| 主页与高级分类 | 查看系统和设备清单、固件服务、诊断和配置目录。硬件未提供的遥测保留为未知。 |
+| 高级 → 平台 | 进入教育派主频表单，查看 DDR3 训练目标、板上供电和早期串口。F10 保存前显示旧值和新值。核心电压由板上供电电路控制，表单显示其来源。 |
+| 主页与高级分类 | 查看系统和设备清单、固件服务、诊断和配置目录。CPU 温度读取 2K1000LA 采样寄存器，采样溢出或越界时显示不可用。 |
 
-![教育派模型中的设置首页](docs/img/modern-setup-home.png)
+![教育派模型 1920×1080 中文设置首页](docs/img/monitor-1920x1080.png)
 
-[实际启动顺序](docs/img/modern-setup-boot.png) · [主频保存审阅](docs/img/modern-setup-review.png) · [本次移植和模拟验证](docs/MODERN-SETUP.md)
+[800×600 设置首页](docs/img/monitor-800x600.png) · [实际启动顺序](docs/img/modern-setup-boot.png) · [主频保存审阅](docs/img/modern-setup-review.png) · [本次移植和模拟验证](docs/MODERN-SETUP.md)
 
 九月的串口、供电和镜像记录保留作历史线索。各版本的验证级别以本次复核记录为准。[历史时间线](docs/BRINGUP.md) · [旧版交接](docs/HANDOVER.md)
 

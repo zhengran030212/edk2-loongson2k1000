@@ -1,4 +1,4 @@
-"""Boot a published ISO or Buildroot USB disk through the LS2K1000LA DDR handoff."""
+"""Boot a distribution ISO or an EFI disk through the LS2K1000LA DDR handoff."""
 
 import argparse
 import hashlib
@@ -27,6 +27,7 @@ RESET_CHECKPOINTS = {
 }
 DONOR_SHA = "62b59369ae4ac5f9947c5e6a0accb5d16c89afba97ce4c5a6f698fb4edfc2f5d"
 MEDIA_SHA = {
+    "openwrt": "72d6b9513db3bc6f59d27803172075a3965b2dc263063c607868b6f9eddcecc1",
     "debian": "c0d090c3427fbd731fe1359369216f76d18392e45a7ef9dd34f1bfacbb28ed0d",
     "alpine": "4a5eeb5672b690cf7f537caec9b34678883a13dfbc911162cb4d33c878dd7455",
 }
@@ -83,10 +84,16 @@ def boot(args):
     require_hash(args.donor, DONOR_SHA)
     buildroot = args.kind == "buildroot"
     alpine = args.kind == "alpine"
-    media = args.disk if buildroot else args.iso
-    if buildroot:
+    openwrt = args.kind == "openwrt"
+    media = args.disk or args.iso
+    if args.kind in MEDIA_SHA:
+        media_sha = MEDIA_SHA[args.kind]
+        require_hash(media, media_sha)
+    else:
         with media.open("rb") as stream:
             media_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    if buildroot:
+        state = "await-login"
         login_prompt, shell_prompt = b"ls2k-buildroot login:", b"# "
         query = (
             b'uname -rm; . /etc/os-release; echo "$ID"; cat /sys/firmware/efi/fw_platform_size; '
@@ -94,9 +101,28 @@ def boot(args):
             b'p1=$(devmem 0x1fe004c8 32) && printf "\\nPIX0=%s PIX1=%s\\n" "$p0" "$p1"'
         )
         identity = (b"6.12.62 loongarch64", b"\nbuildroot\r")
+    elif openwrt:
+        # The published GRUB entry already includes the board's serial console.
+        state = "activate-console"
+        shell_prompt = rb"(?m)^root@[^:\r\n]+:[^#\r\n]*# ?"
+        query = (
+            b'uname -rm; . /etc/openwrt_release; cat /sys/firmware/efi/fw_platform_size; '
+            b'cat /proc/device-tree/model; echo; cat /sys/devices/system/cpu/online; '
+            b"awk '$2 == \"/\" {print $3}' /proc/mounts; "
+            b'if test -L /sys/bus/platform/devices/1fff0220.spi/driver; then echo "SPI0 bound"; '
+            b'else echo "SPI0 unbound"; fi; '
+            b'ubus -t 15 wait_for system && ubus call system board | jsonfilter -e "@.release.target"; '
+            b'printf "\\nOWRT %s %s\\n" "$DISTRIB_RELEASE" "$DISTRIB_TARGET"'
+        )
+        identity = (
+            b"\n6.12.112 loongarch64\r",
+            b"\n0-1\r",
+            b"\next4\r",
+            b"\nloongarch64/generic\r",
+            b"\nOWRT 25.12.6 loongarch64/generic\r",
+        )
     else:
-        media_sha = MEDIA_SHA[args.kind]
-        require_hash(media, media_sha)
+        state = "menu"
         kernel = "/boot/vmlinuz-lts" if alpine else "/linux"
         initrd = "/boot/initramfs-lts" if alpine else "/initrd.gz"
         arguments = "console=ttyS0,115200 earlycon=uart8250,mmio,0x1fe20000"
@@ -120,7 +146,9 @@ def boot(args):
         (work / "spi").write_bytes(firmware.ljust(16 << 20, b"\xff"))
         (work / "board.fd").write_bytes(firmware)
         (work / "media").symlink_to(media)
-        media_type = "disk" if buildroot else "cdrom"
+        media_type = "disk" if args.disk else "cdrom"
+        # OpenWrt mounts its ext4 root read-write. Each run gets a disposable overlay.
+        media_access = "snapshot=on" if openwrt else "readonly=on"
         common = ["-smp", "2", "-m", "2G", "-net", "none", "-display", "none"]
         env = os.environ.copy()
         donor = launch(
@@ -185,7 +213,7 @@ def boot(args):
                 "-device",
                 "pci-ohci,id=oh2,addr=4.2",
                 "-drive",
-                f"if=none,id=os,format=raw,readonly=on,media={media_type},file=media",
+                f"if=none,id=os,format=raw,{media_access},media={media_type},file=media",
                 "-device",
                 "usb-storage,drive=os,bus=ehci.0",
                 "-device",
@@ -205,7 +233,6 @@ def boot(args):
             log.write(f"Reset window SHA-256 {reset_sha}\nFirmware SHA-256 {firmware_sha}\n")
             log.write(f"Boot media SHA-256 {media_sha}\n")
         stack.callback(debugger.leave)
-        state = "await-login" if buildroot else "menu"
         buffer = b""
         next_key = 0
         deadline = time.monotonic() + args.timeout
@@ -255,11 +282,15 @@ def boot(args):
                     b"", buffer
                 ):
                     return
+                if state == "activate-console" and b"Please press Enter to activate this console" in buffer:
+                    uart.sendall(b"\r")
+                    state = "shell"
+                    buffer = b""
                 if state == "await-login" and login_prompt in buffer:
                     uart.sendall(b"root\r")
                     state = "shell"
                     buffer = b""
-                if state == "shell" and shell_prompt in buffer:
+                if state == "shell" and re.search(shell_prompt, ESCAPE.sub(b"", buffer)):
                     uart.sendall(query + b"\r")
                     state = "identity"
                     buffer = b""
@@ -288,8 +319,8 @@ def main():
         )
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
-    if (args.kind == "buildroot") != (args.disk is not None):
-        parser.error("Buildroot uses --disk; Debian and Alpine use --iso")
+    if (args.kind in ("buildroot", "openwrt")) != (args.disk is not None):
+        parser.error("Buildroot and OpenWrt use --disk; Debian and Alpine use --iso")
     boot(args)
     print(f"PASS {args.kind}: {args.output / 'uart.log'}")
 
