@@ -166,7 +166,9 @@ def exercise(args, number, chip_id):
             ],
             cwd=work,
             stdout=subprocess.DEVNULL,
-            stderr=stack.enter_context((output / "qemu.log").open("wb")),
+            # The vendor build traces every display access to stderr.
+            # Guest UART and the independent I2C readback carry the results.
+            stderr=subprocess.DEVNULL,
         )
         stack.callback(stop, qemu)
         streams = []
