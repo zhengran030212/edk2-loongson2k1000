@@ -56,3 +56,20 @@ python3 os/distro-test/run.py alpine \
 ```
 
 脚本自动在 Debian 安装器选择语言，在 Alpine 登录并读取版本、EFI 位宽、设备树板名和在线 CPU。每个输出目录保留 `uart.log`、`ddr.log` 和寄存器及 RAM 交接校验记录 `checkpoint.txt`。
+
+## 复跑像素分频与 Buildroot
+
+使用前面构建的 `edu-fixture`、同一份 1 月版厂商模型和板级 RELEASE。Buildroot 磁盘由仓库的 `os/buildroot/build.sh` 生成，包含 EFI stub 和内置根文件系统。运行程序以只读方式连接 USB 介质，并在 `checkpoint.txt` 中记录本次介质和完整固件的 SHA-256。
+
+```sh
+python3 os/distro-test/test-pixel-dividers.py \
+  --fixture edu-qemu/build/qemu-system-loongarch64 \
+  --donor qemu/bin/qemu-system-loongarch64 --firmware UEFI.fd \
+  --output result-pixels
+python3 os/distro-test/run.py buildroot \
+  --fixture edu-qemu/build/qemu-system-loongarch64 \
+  --donor qemu/bin/qemu-system-loongarch64 --firmware UEFI.fd \
+  --disk ls2k-buildroot.img --output result-buildroot
+```
+
+第一项在实际固件执行 SEC 后读取两个分频寄存器，并独立验证不同宽度的写入和复位。第二项登录 Buildroot，在来宾内核中读取板名、EFI 位宽和两个分频值，同时检查时钟驱动的告警。原厂单进程对照可用 README 中的 `scripts/test-qemu.py ls2k` 命令复跑。

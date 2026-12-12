@@ -1,4 +1,4 @@
-"""Boot a published LoongArch ISO with the verified LS2K1000LA board firmware."""
+"""Boot a published ISO or Buildroot USB disk through the LS2K1000LA DDR handoff."""
 
 import argparse
 import hashlib
@@ -80,22 +80,38 @@ def boot(args):
     reset_sha = hashlib.sha256(firmware[:0x100000]).hexdigest()
     if reset_sha not in RESET_CHECKPOINTS:
         raise ValueError(f"no verified DDR checkpoint for reset window {reset_sha}")
-    for path, digest in (
-        (args.donor, DONOR_SHA),
-        (args.iso, MEDIA_SHA[args.kind]),
-    ):
-        require_hash(path, digest)
-    args.output.mkdir(parents=True, exist_ok=False)
+    require_hash(args.donor, DONOR_SHA)
+    buildroot = args.kind == "buildroot"
     alpine = args.kind == "alpine"
-    kernel = "/boot/vmlinuz-lts" if alpine else "/linux"
-    initrd = "/boot/initramfs-lts" if alpine else "/initrd.gz"
-    arguments = "console=ttyS0,115200 earlycon=uart8250,mmio,0x1fe20000"
-    arguments += (
-        " modules=loop,squashfs,sd-mod,usb-storage"
-        if alpine
-        else " DEBIAN_FRONTEND=text"
-    )
-    commands = [f"linux {kernel} {arguments}", f"initrd {initrd}", "boot"]
+    media = args.disk if buildroot else args.iso
+    if buildroot:
+        with media.open("rb") as stream:
+            media_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        login_prompt, shell_prompt = b"ls2k-buildroot login:", b"# "
+        query = (
+            b'uname -rm; . /etc/os-release; echo "$ID"; cat /sys/firmware/efi/fw_platform_size; '
+            b"cat /proc/device-tree/model; echo; p0=$(devmem 0x1fe004b8 32) && "
+            b'p1=$(devmem 0x1fe004c8 32) && printf "\\nPIX0=%s PIX1=%s\\n" "$p0" "$p1"'
+        )
+        identity = (b"6.12.62 loongarch64", b"\nbuildroot\r")
+    else:
+        media_sha = MEDIA_SHA[args.kind]
+        require_hash(media, media_sha)
+        kernel = "/boot/vmlinuz-lts" if alpine else "/linux"
+        initrd = "/boot/initramfs-lts" if alpine else "/initrd.gz"
+        arguments = "console=ttyS0,115200 earlycon=uart8250,mmio,0x1fe20000"
+        arguments += (
+            " modules=loop,squashfs,sd-mod,usb-storage" if alpine else " DEBIAN_FRONTEND=text"
+        )
+        commands = [f"linux {kernel} {arguments}", f"initrd {initrd}", "boot"]
+        login_prompt, shell_prompt = b"localhost login:", b"localhost:~#"
+        query = (
+            b"uname -rm; cat /etc/alpine-release /sys/firmware/efi/fw_platform_size; "
+            b"cat /proc/device-tree/model; echo; cat /sys/devices/system/cpu/online"
+        )
+        identity = (b"7.3.7-1-lts loongarch64", b"\n3.25.0\r", b"\n0-1\r")
+    identity += (b"\n64\r", b"Loongson-2K1000LA Education Board\x00")
+    args.output.mkdir(parents=True, exist_ok=False)
     with (
         tempfile.TemporaryDirectory(prefix="edu-boot-") as temporary,
         ExitStack() as stack,
@@ -103,6 +119,8 @@ def boot(args):
         work = Path(temporary)
         (work / "spi").write_bytes(firmware.ljust(16 << 20, b"\xff"))
         (work / "board.fd").write_bytes(firmware)
+        (work / "media").symlink_to(media)
+        media_type = "disk" if buildroot else "cdrom"
         common = ["-smp", "2", "-m", "2G", "-net", "none", "-display", "none"]
         env = os.environ.copy()
         donor = launch(
@@ -167,7 +185,7 @@ def boot(args):
                 "-device",
                 "pci-ohci,id=oh2,addr=4.2",
                 "-drive",
-                f"if=none,id=os,format=raw,readonly=on,media=cdrom,file={args.iso}",
+                f"if=none,id=os,format=raw,readonly=on,media={media_type},file=media",
                 "-device",
                 "usb-storage,drive=os,bus=ehci.0",
                 "-device",
@@ -185,8 +203,9 @@ def boot(args):
         debugger = after_ddr(work, args.output, RESET_CHECKPOINTS[reset_sha])
         with (args.output / "checkpoint.txt").open("a") as log:
             log.write(f"Reset window SHA-256 {reset_sha}\nFirmware SHA-256 {firmware_sha}\n")
+            log.write(f"Boot media SHA-256 {media_sha}\n")
         stack.callback(debugger.leave)
-        state = "menu"
+        state = "await-login" if buildroot else "menu"
         buffer = b""
         next_key = 0
         deadline = time.monotonic() + args.timeout
@@ -201,6 +220,10 @@ def boot(args):
                     log.write(chunk)
                     log.flush()
                     buffer = (buffer + chunk)[-64000:]
+                if re.search(rb"UBSAN: [^\r\n]*arch/loongarch/kernel/cpu-probe\.c:", buffer):
+                    raise RuntimeError("guest CPU capability probe raised UBSAN")
+                if buildroot and re.search(rb"clk_pix[01]: Zero divisor", buffer):
+                    raise RuntimeError("guest clock driver read a zero pixel divisor")
                 if b"Kernel panic" in buffer:
                     raise RuntimeError("guest kernel panic")
                 if state == "menu" and (
@@ -219,10 +242,9 @@ def boot(args):
                     uart.sendall(b"\x15 " + commands.pop(0).encode() + b"\r")
                     buffer = b""
                     if not commands:
-                        state = "installer"
+                        state = "await-login" if alpine else "installer"
                 if (
                     state == "installer"
-                    and not alpine
                     and b"English [*]" in ESCAPE.sub(b"", buffer)
                     and b"Prompt:" in buffer
                 ):
@@ -233,39 +255,41 @@ def boot(args):
                     b"", buffer
                 ):
                     return
-                if state == "installer" and alpine and b"localhost login:" in buffer:
+                if state == "await-login" and login_prompt in buffer:
                     uart.sendall(b"root\r")
-                    state = "login"
+                    state = "shell"
                     buffer = b""
-                if state == "login" and b"localhost:~#" in buffer:
-                    uart.sendall(
-                        b"uname -rm; cat /etc/alpine-release /sys/firmware/efi/fw_platform_size; cat /proc/device-tree/model; echo; cat /sys/devices/system/cpu/online\r"
-                    )
+                if state == "shell" and shell_prompt in buffer:
+                    uart.sendall(query + b"\r")
                     state = "identity"
                     buffer = b""
-                if state == "identity" and all(
-                    item in buffer
-                    for item in (
-                        b"7.3.7-1-lts loongarch64",
-                        b"\n3.25.0\r",
-                        b"\n64\r",
-                        b"Loongson-2K1000LA Education Board\x00",
-                        b"\n0-1\r",
-                    )
-                ):
+                if state == "identity" and all(item in buffer for item in identity):
+                    if buildroot:
+                        fields = re.search(
+                            rb"(?m)^PIX0=0x([0-9a-fA-F]{8}) PIX1=0x([0-9a-fA-F]{8})\r?$", buffer
+                        )
+                        if fields is None:
+                            continue
+                        if not all(0 < int(field, 16) < 64 for field in fields.groups()):
+                            raise ValueError(f"unexpected pixel divider readbacks: {fields.groups()}")
                     return
         raise TimeoutError(f"timeout at {state}; see {args.output / 'uart.log'}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=MEDIA_SHA)
-    for name in ("firmware", "iso", "donor", "fixture", "output"):
+    parser.add_argument("kind", choices=[*MEDIA_SHA, "buildroot"])
+    media = parser.add_mutually_exclusive_group(required=True)
+    media.add_argument("--iso", type=lambda path: Path(path).resolve())
+    media.add_argument("--disk", type=lambda path: Path(path).resolve())
+    for name in ("firmware", "donor", "fixture", "output"):
         parser.add_argument(
             "--" + name, type=lambda path: Path(path).resolve(), required=True
         )
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
+    if (args.kind == "buildroot") != (args.disk is not None):
+        parser.error("Buildroot uses --disk; Debian and Alpine use --iso")
     boot(args)
     print(f"PASS {args.kind}: {args.output / 'uart.log'}")
 

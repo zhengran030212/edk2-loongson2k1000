@@ -53,7 +53,17 @@
 | 组合模型，板级 RELEASE | Debian 14 forky 的原版 loong64 安装器从语言选择进入地区选择。Alpine 3.25.0 的原版 loongarch64 介质进入 root shell，返回 EFI 位宽 64、教育派板名和在线 CPU 0–1。两次 DDR 交接均比对 PC、32 个通用寄存器和 2 GiB RAM。 |
 | 通用 virt，DEBUG 与 RELEASE | 两个构建分别用配套变量模板启动到可交互 Shell。另一次在 1280×800 模式打开图形首页。 |
 
-Buildroot 在厂商模型中报告 clk_pix0 和 clk_pix1 分频数为零，Debian 在组合模型的 CPU 探测中报告 UBSAN 移位告警，两者均继续到达表中的交互终点。发行版测试使用只读介质，实物 DDR 裕量、HDMI、USB 和安装后从目标盘冷启动仍需单独验证。
+### 两条启动告警的复测
+
+复测使用上表的板级 RELEASE。新建的 Buildroot USB 盘 SHA-256 为 `34345fc5822a22f8d11890d085c1849769633938d01bc5bbe5c5c2c3dbda2dab`。Debian 和 Alpine 继续使用原版只读 ISO。
+
+**像素分频器。** 2K1000LA 手册表 5-16、5-18 指定 PIX0 和 PIX1 各占一个寄存器的低六位，地址分别为 `0x1fe004b8` 和 `0x1fe004c8`。在 2024-01-26 厂商模型上，逐条执行 RELEASE 的两条 SEC 存储指令，实际写入值均为 20。两次写入后立即按 32 位、64 位读回都为零。厂商日志还记录 DXE 对两址各写入 26，四次写入均命中未映射地址。暂停虚拟机后进行独立读写，RAM 对照能保存测试值。Linux 6.12.62 另有一处地址错误，两个时钟原来都读基址加 `0x38`。修订后的 Buildroot 内核为 PIX1 使用 `0x48`，厂商日志实测两次读取已分别落到手册指定地址。[龙芯寄存器手册](https://www.loongson.cn/uploads/images/2022090113542571398.%E9%BE%99%E8%8A%AF2K1000LA%E5%A4%84%E7%90%86%E5%99%A8%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C.pdf#page=68) · [Linux 6.12.62 时钟驱动](https://github.com/gregkh/linux/blob/v6.12.62/drivers/clk/clk-loongson2.c#L156-L157)
+
+组合模型现保存这两个六位字段。复位读值为 0、0。同一固件到达 DDR 调用前读值为 20、20。分别写一路后读得 19、20 和 19、24，再复位回到 0、0。修订后的 USB 盘在原厂模型和组合模型均进入 Buildroot。原厂模型仍打印两条分频告警。组合模型的 root shell 从两个物理地址分别读到 `0x14`，内核日志中两条告警均消失。该实验覆盖寄存器访问，实际像素时钟频率和显示器锁定仍待板上测量。
+
+**CPU 探测。** Debian 7.3.8-1 的告警定位在 `cpu-probe.c:251`。内核用 PRCFG1 报告的保存寄存器数量生成位掩码。旧组合模型双核的 `csrrd 0x21` 均返回零，导致计算出现移位 64。独立来宾程序逐项写入、读回 SAVE0 至 SAVE7，两核都通过。组合模型按上游 LA464 的实现将 SAVE_NUM 设为 8。两个模拟核均读回 8。用旧 CPU 模型复测时，验收程序会捕获原告警。修订后 Debian 进入地区选择页，Alpine 进入 root shell，两份串口日志均未出现 UBSAN。三种系统的 DDR 交接逐次比对 PC、32 个通用寄存器和整段 2 GiB RAM。[Debian 对应版本源码](https://sources.debian.org/src/linux/7.3.8-1/arch/loongarch/kernel/cpu-probe.c/#L251) · [上游 QEMU LA464 配置](https://github.com/qemu/qemu/blob/v9.1.0/target/loongarch/cpu.c#L459-L465)
+
+教育派实物的断电启动、DDR 训练裕量、HDMI 和安装后从目标盘启动仍待串口或现场观察。
 
 ## 复跑
 
@@ -68,4 +78,4 @@ python3 scripts/test-premem.py --firmware "$board/RELEASE_GCC/FV/UEFI.fd" \
   --qemu "$LS2K_QEMU" --output premem-result
 ```
 
-发行版试验沿用基线 ISO 和同一套双进程夹具。脚本检查完整板级镜像结构，按复位窗口的 SHA-256 选择 DDR 交接位置，记录整份镜像的 SHA-256，每次重新核对通用寄存器、PC 和完整 2 GiB RAM。厂商模型单独测试 Buildroot；Debian 与 Alpine 用户空间测试使用提供 LSX 的组合 CPU 模型。[夹具与复跑命令](DISTRO-BOOT.md)
+发行版试验沿用基线 ISO 和同一套双进程夹具。脚本检查完整板级镜像结构，按复位窗口的 SHA-256 选择 DDR 交接位置，记录整份镜像的 SHA-256，每次重新核对通用寄存器、PC 和完整 2 GiB RAM。Buildroot 在厂商模型和组合模型中均启动到 root shell。Debian 与 Alpine 用户空间测试使用提供 LSX 的组合 CPU 模型。[夹具与复跑命令](DISTRO-BOOT.md)

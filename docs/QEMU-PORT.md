@@ -98,6 +98,8 @@ export PATH=/Applications/Docker.app/Contents/Resources/bin:$PATH
 i2c_slave_create_simple(bus, "sii9022", 0x39);
 ```
 
+这段 I²C1 接法对应九月的自建模型和 PAI_UDB 参考板。教育派的 SiI9022 接在 DVO0 / I²C0，板级驱动的双总线实测见[教育派 HDMI 接线](MODERN-SETUP.md#教育派-hdmi-接线)。
+
 （`hw/loongarch/2k1000.c` 中 APBBASE=`0x1fe20000`、CFGBASE=`0x1fe00000`、
 GPUBASE=`0xd0000000`。）
 

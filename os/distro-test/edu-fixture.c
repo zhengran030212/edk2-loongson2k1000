@@ -15,6 +15,7 @@
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "qemu/units.h"
+#include "sysemu/reset.h"
 #include "sysemu/sysemu.h"
 #include <sys/un.h>
 
@@ -51,6 +52,39 @@ static const MemoryRegionOps soc_ops = {.read = soc_read,
                                         .endianness = DEVICE_LITTLE_ENDIAN,
                                         .valid = {.min_access_size = 1, .max_access_size = 8},
                                         .impl = {.min_access_size = 1, .max_access_size = 8}};
+
+/* The January donor does not decode the high 64-bit word of either pixel PLL.
+ * Tables 5-16 and 5-18 define the L2 divider in bits 5:0 of each word. */
+static uint64_t pix_div_read(void *opaque, hwaddr offset, unsigned size)
+{
+    const uint8_t *divisor = opaque;
+
+    return offset == 0 ? *divisor : 0;
+}
+
+static void pix_div_write(void *opaque, hwaddr offset, uint64_t value, unsigned size)
+{
+    uint8_t *divisor = opaque;
+
+    if (offset == 0) {
+        *divisor = value & 0x3f;
+    }
+}
+
+static void pix_div_reset(void *opaque)
+{
+    uint8_t *divisor = opaque;
+
+    *divisor = 0;
+}
+
+static const MemoryRegionOps pix_div_ops = {
+    .read = pix_div_read,
+    .write = pix_div_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {.min_access_size = 1, .max_access_size = 8},
+    .impl = {.min_access_size = 1, .max_access_size = 8},
+};
 
 static uint64_t spi_read(void *opaque, hwaddr addr, unsigned size) {
     if (addr == 2) {
@@ -141,7 +175,8 @@ static void board_init(MachineState *m) {
     struct sockaddr_un sa = {.sun_family = AF_UNIX};
     const char *socket_path = getenv("EDU_QTEST");
     DeviceState *ipi, *intc[2], *host;
-    static MemoryRegion spi, boot;
+    static MemoryRegion spi, boot, pix_div[2];
+    static uint8_t pix_divisor[2];
     FILE *f;
     if (!m->firmware || !socket_path) {
         error_report("supply -bios and EDU_QTEST");
@@ -157,6 +192,12 @@ static void board_init(MachineState *m) {
     monitor_write = fdopen(sock, "w");
     memory_region_init_io(&soc_bus, NULL, &soc_ops, NULL, "ls2k-soc", 1ULL << 48);
     memory_region_add_subregion_overlap(get_system_memory(), 0, &soc_bus, -10);
+    for (unsigned i = 0; i < ARRAY_SIZE(pix_div); i++) {
+        memory_region_init_io(&pix_div[i], NULL, &pix_div_ops, &pix_divisor[i],
+                              i == 0 ? "pix0-l2" : "pix1-l2", sizeof(uint64_t));
+        memory_region_add_subregion(get_system_memory(), 0x1fe004b8 + i * 0x10, &pix_div[i]);
+        qemu_register_reset(pix_div_reset, &pix_divisor[i]);
+    }
     memory_region_init(&iocsr, NULL, "iocsr", UINT64_MAX);
     address_space_init(&iocsr_space, &iocsr, "IOCSR");
     ipi = qdev_new(TYPE_LOONGARCH_IPI);
@@ -174,6 +215,9 @@ static void board_init(MachineState *m) {
         la->phy_id = i;
         la->env.address_space_iocsr = &iocsr_space;
         la->env.ipistate = ipi;
+        /* Linux sizes its kernel scratch-register mask from this read-only CSR.
+         * The pinned LA464 translator implements SAVE0..7; upstream advertises eight. */
+        la->env.CSR_PRCFG1 = FIELD_DP64(la->env.CSR_PRCFG1, CSR_PRCFG1, SAVE_NUM, 8);
         la->env.cpucfg[1] = FIELD_DP32(la->env.cpucfg[1], CPUCFG1, UAL, 0);
         la->env.cpucfg[2] = FIELD_DP32(la->env.cpucfg[2], CPUCFG2, LASX, 0);
         qdev_connect_gpio_out(ipi, i, qdev_get_gpio_in(DEVICE(cpu), IRQ_IPI));

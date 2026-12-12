@@ -84,3 +84,8 @@
  
  #include <linux/stdarg.h>
  #include <linux/build_bug.h>
+--- a/drivers/clk/clk-loongson2.c
++++ b/drivers/clk/clk-loongson2.c
+@@ -157 +157 @@ static const struct loongson2_clk_board_info ls2k1000_clks[] = {
+-	CLK_DIV(LOONGSON2_PIX1_CLK,   "clk_pix1", "pll_pix1", 0x38, 0,  6),
++	CLK_DIV(LOONGSON2_PIX1_CLK,   "clk_pix1", "pll_pix1", 0x48, 0,  6),
