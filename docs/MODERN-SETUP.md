@@ -8,7 +8,7 @@
 
 上游 ModernSetupPkg 1.2.0 固定在 `d4d987777e3e1d74f1ab25612ac14406c2b58790`，LVGL 固定在 `0b1ea312de6287984db9ed46ddc1291fbecc7895`。固件包含 ModernSetupApp、ModernDisplayEngineDxe 和常驻的 ModernBootMaintenanceDxe。表单读写使用 EDK II 原生 FormBrowser 与上游保存审阅扩展。最小板级配置保留文本浏览器。[ModernSetupPkg](https://github.com/MarsDoge/ModernSetupPkg) · [LVGL 固定版本](https://github.com/lvgl/lvgl/commit/0b1ea312de6287984db9ed46ddc1291fbecc7895)
 
-显示、输入、主题、启动维护和上游数据查询库随前端一起移植。首页在无 SMBIOS 时读取设备树，显示教育派板名与 `loongson,la264`。布局随 GOP 大小调整。教育派驱动发布 1024×768 模式，固件对实际 HDMI 发射器和显示器的时序兼容性尚待实物测量。首页铜色 PCB 背景是本项目用 ImageGen 生成的示意纹理。截图取自模拟器显示输出。字体包含上游 Noto Sans CJK 子集和板级页面新增字形。[字体许可与第三方说明](../ModernSetupPkg/THIRD_PARTY_NOTICES.md)
+显示、输入、主题、启动维护和上游数据查询库随前端一起移植。首页在无 SMBIOS 时读取设备树，显示教育派板名与 `loongson,la264`。布局随 GOP 大小调整。教育派驱动发布 1024×768 模式，固件对实际 HDMI 发射器和显示器的时序兼容性尚待实物测量。首页铜色 PCB 背景是本项目用 ImageGen 生成的示意纹理。截图取自模拟器显示输出。字体包含上游 Noto Sans CJK 子集和板级页面新增字形。[字体许可与第三方说明](https://github.com/MarsDoge/ModernSetupPkg/blob/d4d987777e3e1d74f1ab25612ac14406c2b58790/THIRD_PARTY_NOTICES.md)
 
 平台语言和原生表单共用 UEFI 的 PlatformLang，ISO 和 RFC 语言表按同一顺序配对。原生表单缺少译文时可回退到英语。FAT 驱动为文件名匹配保留固件中可用的英语排序协议，中文系统也能挂载 USB 上的 EFI 文件系统。
 
@@ -38,7 +38,7 @@
 
 ## 验证件与启动结果
 
-两个 UEFI.fd 均为 W25Q32 的 0x360000 字节程序区。独立解析检查了 0x2000 的 LoongArch64 SEC、首卷内的 SPI PEIM，以及第二卷中实际解压出的 LoongArch64 PE32+ DXE Core。
+板级 RELEASE 与 DEBUG 均为 W25Q32 的 0x360000 字节程序区。板级 RELEASE 在单独清空构建输出后用同一编译器重建，与下表验证件逐字节一致。重建时用 SOURCE_DATE_EPOCH=1797013759 复现前端版本时间。独立解析检查了 0x2000 的 LoongArch64 SEC、首卷内的 SPI PEIM，以及第二卷中实际解压出的 LoongArch64 PE32+ DXE Core。
 
 | 文件 | SHA-256 |
 |---|---|
