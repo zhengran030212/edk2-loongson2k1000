@@ -1,0 +1,25 @@
+[Defines]
+  INF_VERSION = 1.29
+  BASE_NAME = LoongsonCpuMmuLib
+  FILE_GUID = 19191bd4-c4be-4bf2-8e2e-15d48b7af99a
+  MODULE_TYPE = BASE
+  VERSION_STRING = 1.0
+  LIBRARY_CLASS = CpuMmuLib
+
+[Sources.LOONGARCH64]
+  TlbExceptionHandle.S
+  TlbInvalid.S
+  CpuMmu.c
+  Page.h
+  TlbInvalid.h
+
+[Packages]
+  MdePkg/MdePkg.dec
+  UefiCpuPkg/UefiCpuPkg.dec
+
+[LibraryClasses]
+  DebugLib
+  MemoryAllocationLib
+
+[Pcd.LOONGARCH64]
+  gUefiCpuPkgTokenSpaceGuid.PcdLoongArchExceptionVectorBaseAddress

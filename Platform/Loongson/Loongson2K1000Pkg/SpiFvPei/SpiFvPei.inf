@@ -1,0 +1,35 @@
+[Defines]
+  INF_VERSION = 1.29
+  BASE_NAME = SpiFvPei
+  FILE_GUID = a2271c48-50ea-4b71-9247-299ef2ee849f
+  MODULE_TYPE = PEIM
+  VERSION_STRING = 1.0
+  ENTRY_POINT = LoadSpiVolumes
+
+[Sources]
+  SpiFvPei.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  Platform/Loongson/Loongson2K1000Pkg/Loongson2K1000Pkg.dec
+
+[LibraryClasses]
+  BaseLib
+  DebugLib
+  LoongsonSpiFlashLib
+  MemoryAllocationLib
+  PcdLib
+  PeimEntryPoint
+  PeiServicesLib
+
+[FixedPcd]
+  gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiControllerBase
+  gLoongson2K1000TokenSpaceGuid.PcdDxeStoreOffset
+  gLoongson2K1000TokenSpaceGuid.PcdDxeStoreSize
+  gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiNorVarStoreOffset
+  gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiNorVarStoreSize
+  gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageVariableBase64
+
+[Depex]
+  gEfiPeiMemoryDiscoveredPpiGuid

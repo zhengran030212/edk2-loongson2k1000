@@ -1,5 +1,7 @@
 # LS2K1000LA 教育派 EDK II 移植：问题与分析总录
 
+> 以下为 2026 年 9 月的历史记录。板主反馈此前发布镜像均未在其板上正常开机。 当前版本、模拟器及实机状态见[本次复核](REVIEW.md)。
+
 > 状态截至 2026-09-16：**v7 真机验证通过启动**（良好供电下正常进 Boot），HDMI 黑屏
 > 根因已实锤（P5，待 v8 上机）；**QEMU `ls2k` 机器上跑通完整固件，到达 `Shell>`**
 > ——闭合测试期间又挖出 3 个 BDS/Shell 缺陷（P6–P8），其中 P7 同样会让真机的
@@ -281,7 +283,7 @@ Shell 只在其它都启动不了时兜底。
 
 | 资产 | 位置 / MD5 |
 |---|---|
-| 原厂 PMON 备份（恢复用，务必保留） | `~/Downloads/CH341A/W25Q32_dump_20260915_115813.bin`，`d1d3da6bcea4067bb5b67f54e1f3415d` |
+| 原厂 PMON 整片读件（原文件已删除，以下仅为历史路径和 MD5） | `~/Downloads/CH341A/W25Q32_dump_20260915_115813.bin`，`d1d3da6bcea4067bb5b67f54e1f3415d` |
 | v7 整片镜像（当前板上内容） | `~/Downloads/ls2k-new-v7/UEFI_4MB_v7.bin`，`3b76cc79d9184ff9b932613671bec607` |
 | 各版镜像 v2–v6 | `~/Downloads/ls2k-new*/`，MD5 见 BRINGUP.md |
 | 阶梯探针（低窗口取指诊断） | `~/Downloads/ls2k-new/PROBE_nor_window_test.bin`，`27b2c9c67a9ec808149287c80c2426e8` |

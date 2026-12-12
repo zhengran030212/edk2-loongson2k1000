@@ -1,9 +1,8 @@
 ## @file
 #  Loongson 2K1000LA (education board) flash description file.
 #
-#  Single 4MB firmware image placed at the SPI NOR base (the LoongArch
-#  reset window 0x1c000000). The UEFI variable store lives further
-#  behind in the same NOR part at offset 0x400000.
+#  W25Q32 board boot image. The SPI command engine reads the DXE
+#  container above the reset aperture once the memory-discovered PPI exists.
 #
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
 ##
@@ -22,6 +21,10 @@ NumBlocks     = $(FW_BLOCKS)
 
 0x0|$(FVMAIN_SIZE)
 FV = FVMAIN_COMPACT
+!if $(QEMU_FIT) == FALSE
+$(DXE_STORE_OFFSET)|$(DXE_STORE_SIZE)
+FV = DXESTORE
+!endif
 
 #####################################################################################################
 [FV.DXEFV]
@@ -95,6 +98,11 @@ INF  MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf
 INF  MdeModulePkg/Bus/Pci/EhciDxe/EhciDxe.inf
 INF  MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
 INF  MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
+!if $(BOARD_MIN) == FALSE
+!if $(QEMU_FIT) == FALSE
+INF  MdeModulePkg/Bus/Usb/UsbMouseAbsolutePointerDxe/UsbMouseAbsolutePointerDxe.inf
+!endif
+!endif
 INF  MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
 !endif
 
@@ -117,8 +125,13 @@ INF  MdeModulePkg/Universal/Disk/UdfDxe/UdfDxe.inf
 INF  MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
 INF  MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
 !if $(QEMU_FIT) == FALSE
+!if $(BOARD_MIN) == FALSE
+INF  ModernSetupPkg/Universal/ModernDisplayEngineDxe/ModernDisplayEngineDxe.inf
+INF  ModernSetupPkg/SetupBrowserReview/SetupBrowserDxe.inf
+!else
 INF  MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
 INF  MdeModulePkg/Universal/SetupBrowserDxe/SetupBrowserDxe.inf
+!endif
 !endif
 INF  MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
 #
@@ -140,7 +153,9 @@ INF  MdeModulePkg/Logo/LogoDxe.inf
 !endif
 INF  Platform/Loongson/Loongson2K1000Pkg/LoongsonOverclockDxe/LoongsonOverclockDxe.inf
 INF  MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
-INF  LvglPkg/Application/LvglSetupApp/LvglSetupApp.inf
+!if $(BOARD_MIN) == FALSE
+!include Platform/Loongson/Loongson2K1000Pkg/ModernSetupFiles.fdf.inc
+!endif
 !endif
 
 #
@@ -217,6 +232,19 @@ FILE FREEFORM = e1f5c2a9-8b3d-4c6e-9f70-1a2b3c4d5e6f {
   SECTION RAW = Platform/Loongson/Loongson2K1000Pkg/Dts/ls2k1000-la.dtb
 }
 
+!if $(QEMU_FIT) == FALSE
+INF  Platform/Loongson/Loongson2K1000Pkg/SpiFvPei/SpiFvPei.inf
+
+[FV.DXESTORE]
+FvNameGuid         = a00c97b9-cd4b-44dc-bd79-af3067568b84
+BlockSize          = $(BLOCK_SIZE)
+FvAlignment        = 16
+ERASE_POLARITY     = 1
+MEMORY_MAPPED      = TRUE
+READ_ENABLED_CAP   = TRUE
+READ_STATUS        = TRUE
+!endif
+
 #
 # DXE Phase modules
 #
@@ -286,3 +314,5 @@ FILE FV_IMAGE = 9E21FD93-9C72-4c15-8C4B-E77F1DB2D792 {
     UI       STRING="$(MODULE_NAME)" Optional
   }
 
+
+!include Platform/Loongson/Loongson2K1000Pkg/ModernSetupRule.fdf.inc

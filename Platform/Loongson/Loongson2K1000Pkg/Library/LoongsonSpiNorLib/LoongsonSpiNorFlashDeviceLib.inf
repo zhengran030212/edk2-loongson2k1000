@@ -9,7 +9,8 @@
   INF_VERSION                    = 1.29
   BASE_NAME                      = LoongsonSpiNorFlashDeviceLib
   FILE_GUID                      = 9b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e
-  MODULE_TYPE                    = DXE_DRIVER
+  MODULE_TYPE                    = DXE_RUNTIME_DRIVER
+  CONSTRUCTOR                    = SpiRuntimeConstructor
   VERSION_STRING                 = 1.0
   LIBRARY_CLASS                  = VirtNorFlashDeviceLib
 
@@ -22,12 +23,17 @@
   Platform/Loongson/Loongson2K1000Pkg/Loongson2K1000Pkg.dec
 
 [LibraryClasses]
-  BaseLib
+  DxeServicesTableLib
+  LoongsonSpiFlashLib
+  UefiBootServicesTableLib
+  UefiRuntimeLib
   BaseMemoryLib
-  DebugLib
-  IoLib
   PcdLib
 
 [FixedPcd]
   gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiControllerBase
-  gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiNorBaseAddress
+  gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiNorVarStoreOffset
+  gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiNorVarStoreSize
+
+[Guids]
+  gEfiEventVirtualAddressChangeGuid

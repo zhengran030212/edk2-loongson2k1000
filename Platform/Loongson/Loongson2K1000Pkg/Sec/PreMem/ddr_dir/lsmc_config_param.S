@@ -2241,16 +2241,6 @@ wait_dram_init:
     bnez    $a4, 1b
     nop
 
-#if 1
-    /* store the $ra */
-    or    $t1, $ra, $zero
-
-    MM_PRINTSTR("run to wait dram init ok!3\r\n")
-
-    /* recover the $ra */
-    or    $ra, $t1, $zero
-#endif
-
     addi.d  $a4, $t8, DRAM_INIT_ADDR
     GET_MC_CS_MAP
 1:
@@ -2261,7 +2251,7 @@ wait_dram_init:
     nop
     addi.d  $t6, $t6, -1
     bnez    $t6, wait_dram_init
-    nop
+    b       DdrInitTimeout
 
 ddr2_config_end:
     jirl    $zero, $ra, 0

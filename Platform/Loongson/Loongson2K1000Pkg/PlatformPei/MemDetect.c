@@ -26,7 +26,7 @@
 #define MAX_VIRTUAL_MEMORY_MAP_DESCRIPTORS  (32)
 
 #define LS2K1000_LOW_RAM_BASE   0x00200000ULL
-#define LS2K1000_LOW_RAM_LIMIT  0x0F000000ULL
+#define LS2K1000_LOW_RAM_LIMIT  FixedPcdGet64 (PcdFlashNvStorageVariableBase64)
 #define LS2K1000_HIGH_RAM_BASE  0x90000000ULL
 #define LS2K1000_HIGH_RAM_LIMIT 0x100000000ULL
 
@@ -177,6 +177,13 @@ GetMemoryMapPolicy (
   VirtualMemoryTable[Index].VirtualStart  = VirtualMemoryTable[Index].PhysicalStart;
   VirtualMemoryTable[Index].NumberOfPages = EFI_SIZE_TO_PAGES (LS2K1000_LOW_RAM_LIMIT - LS2K1000_LOW_RAM_BASE);
   VirtualMemoryTable[Index].Attribute     = EFI_MEMORY_WB;
+  ++Index;
+
+  /* Kept out of system RAM HOBs for the runtime variable FVB. */
+  VirtualMemoryTable[Index].PhysicalStart = LS2K1000_LOW_RAM_LIMIT;
+  VirtualMemoryTable[Index].VirtualStart  = LS2K1000_LOW_RAM_LIMIT;
+  VirtualMemoryTable[Index].NumberOfPages = EFI_SIZE_TO_PAGES (FixedPcdGet32 (PcdLoongsonSpiNorVarStoreSize));
+  VirtualMemoryTable[Index].Attribute     = EFI_MEMORY_UC;
   ++Index;
 
   /* SoC MMIO: sysconf, UART, flash, PIC, LPC. */

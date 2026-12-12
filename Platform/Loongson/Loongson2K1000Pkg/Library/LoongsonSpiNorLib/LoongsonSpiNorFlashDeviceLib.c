@@ -1,487 +1,254 @@
 /** @file
-  VirtNorFlashDeviceLib implementation for the Loongson 2K1000LA
-  on-chip SPI flash controller ("loongson,ls-spi" @ 0x1fff0220).
-
-  Reads are served from the XIP window; erase and program go through the
-  SPI controller command engine, following the sequences used by Loongson
-  PMON (Targets/ls2k/dev/spi_w.c):
-    - soft CS:  SOFTCS = 0x01 (assert) / 0x11 (release)
-    - init:     SPSR=0xc0, PARAM=0x10, PARAM2=0x01, SPER=0x04, SPCR=0x51
-    - erase 4K: WREN, cmd 0x20 + 24 bit address
-    - program : WREN, cmd 0x02 + 24 bit address + one data byte
+  Back the runtime FVB mapping with the W25Q32 variable sectors. The protocol
+  passes virtual addresses after SetVirtualAddressMap. Translate relative to
+  the supplied device base, and refresh the mirror from the physical chip.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
-
-#include <Base.h>
-#include <Library/BaseLib.h>
+#include <Uefi.h>
+#include <Guid/EventGroup.h>
 #include <Library/BaseMemoryLib.h>
-#include <Library/DebugLib.h>
-#include <Library/IoLib.h>
+#include <Library/DxeServicesTableLib.h>
+#include <Library/LoongsonSpiFlashLib.h>
 #include <Library/PcdLib.h>
+#include <Library/UefiBootServicesTableLib.h>
+#include <Library/UefiRuntimeLib.h>
 #include <Library/VirtNorFlashDeviceLib.h>
 
-/* Uncached alias of a physical address (DMW0 configured in Start.S). */
-#define UNCACHED(x)  ((UINTN)(0x8000000000000000ULL | (UINT64)(x)))
+STATIC VOID       *mSpi;
+STATIC EFI_EVENT  mVirtualChange;
 
-/* SPI controller registers. */
-#define SPI_REG_BASE    (UNCACHED (FixedPcdGet32 (PcdLoongsonSpiControllerBase)))
-#define SPI_SPCR        0x0
-#define SPI_SPSR        0x1
-#define SPI_FIFO        0x2
-#define SPI_SPER        0x3
-#define SPI_PARAM       0x4
-#define SPI_SOFTCS      0x5
-#define SPI_PARAM2      0x6
-
-#define SPI_RFEMPTY     0x1
-
-/* NOR flash commands. */
-#define NOR_WREN        0x06
-#define NOR_WRDI        0x04
-#define NOR_RDSR        0x05
-#define NOR_READ        0x03
-#define NOR_PROGRAM     0x02
-#define NOR_ERASE_4K    0x20
-
-#define SPI_CS_ASSERT   0x01
-#define SPI_CS_RELEASE  0x11
-
-STATIC
-VOID
-SpiSend (
-  IN UINT8  Value
-  )
+STATIC VOID EFIAPI
+VirtualChange (IN EFI_EVENT Event, IN VOID *Context)
 {
-  UINT32  Timeout = 100000;
+  EfiConvertPointer (0, &mSpi);
+}
 
-  MmioWrite8 (SPI_REG_BASE + SPI_FIFO, Value);
-  while (((MmioRead8 (SPI_REG_BASE + SPI_SPSR)) & SPI_RFEMPTY) != 0) {
-    if (Timeout-- == 0) {
-      break;
-    }
+EFI_STATUS EFIAPI
+SpiRuntimeConstructor (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+{
+  EFI_STATUS Status;
+  EFI_GCD_MEMORY_SPACE_DESCRIPTOR Descriptor;
+  EFI_PHYSICAL_ADDRESS Page;
+
+  mSpi = (VOID *)(UINTN)FixedPcdGet32 (PcdLoongsonSpiControllerBase);
+  Page = (UINTN)mSpi & ~(EFI_PHYSICAL_ADDRESS)EFI_PAGE_MASK;
+  Status = gDS->GetMemorySpaceDescriptor (Page, &Descriptor);
+  if (!EFI_ERROR (Status)) {
+    Status = gDS->SetMemorySpaceAttributes (Page, EFI_PAGE_SIZE,
+                 Descriptor.Attributes | EFI_MEMORY_UC | EFI_MEMORY_RUNTIME);
   }
-
-  MmioRead8 (SPI_REG_BASE + SPI_FIFO);
-}
-
-STATIC
-UINT8
-SpiRecv (
-  VOID
-  )
-{
-  UINT32  Timeout = 100000;
-
-  MmioWrite8 (SPI_REG_BASE + SPI_FIFO, 0x00);
-  while (((MmioRead8 (SPI_REG_BASE + SPI_SPSR)) & SPI_RFEMPTY) != 0) {
-    if (Timeout-- == 0) {
-      break;
-    }
+  if (!EFI_ERROR (Status)) {
+    Status = gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_NOTIFY, VirtualChange, NULL,
+                    &gEfiEventVirtualAddressChangeGuid, &mVirtualChange);
   }
-
-  return MmioRead8 (SPI_REG_BASE + SPI_FIFO);
-}
-
-STATIC
-VOID
-SpiCs (
-  IN UINT8  State
-  )
-{
-  MmioWrite8 (SPI_REG_BASE + SPI_SOFTCS, State);
-}
-
-STATIC
-VOID
-SpiInit (
-  VOID
-  )
-{
-  MmioWrite8 (SPI_REG_BASE + SPI_SPSR, 0xc0);
-  MmioWrite8 (SPI_REG_BASE + SPI_PARAM, 0x10);
-  MmioWrite8 (SPI_REG_BASE + SPI_PARAM2, 0x01);
-  MmioWrite8 (SPI_REG_BASE + SPI_SPER, 0x04);
-  MmioWrite8 (SPI_REG_BASE + SPI_SPCR, 0x51);
-}
-
-STATIC
-UINT8
-SpiReadStatus (
-  VOID
-  )
-{
-  UINT8  Status;
-
-  SpiCs (SPI_CS_ASSERT);
-  SpiSend (NOR_RDSR);
-  Status = SpiRecv ();
-  SpiCs (SPI_CS_RELEASE);
-
   return Status;
 }
 
-STATIC
-EFI_STATUS
-SpiWaitBusy (
-  VOID
-  )
+STATIC BOOLEAN
+InStore (UINTN Base, UINTN Address, UINTN Count)
 {
-  UINT32  Timeout = 10000000;
-
-  while ((SpiReadStatus () & 0x01) != 0) {
-    if (Timeout-- == 0) {
-      DEBUG ((DEBUG_ERROR, "%a: SPI flash busy timeout\n", __func__));
-      return EFI_DEVICE_ERROR;
-    }
-  }
-
-  return EFI_SUCCESS;
+  UINTN Limit;
+  Limit = FixedPcdGet32 (PcdLoongsonSpiNorVarStoreSize);
+  return (Address >= Base) && (Address - Base <= Limit) && (Count <= Limit - (Address - Base));
 }
 
-STATIC
-EFI_STATUS
-SpiWriteEnable (
-  VOID
-  )
+STATIC UINT32
+ChipOffset (UINTN Base, UINTN Address)
 {
-  SpiCs (SPI_CS_ASSERT);
-  SpiSend (NOR_WREN);
-  SpiCs (SPI_CS_RELEASE);
-
-  return SpiWaitBusy ();
+  return FixedPcdGet32 (PcdLoongsonSpiNorVarStoreOffset) + (UINT32)(Address - Base);
 }
 
-STATIC
-EFI_STATUS
-SpiWriteStatus (
-  IN UINT8  Status
-  )
+STATIC EFI_STATUS
+Program (UINTN Base, UINTN Address, CONST UINT8 *Bytes, UINTN *Count)
 {
-  SpiCs (SPI_CS_ASSERT);
-  SpiSend (0x50);            /* enable write to status register */
-  SpiCs (SPI_CS_RELEASE);
+  EFI_STATUS Status;
+  EFI_STATUS ReadStatus;
+  UINT32 Offset;
+  UINTN Remaining;
+  UINTN Chunk;
+  UINT8 Expected[256];
 
-  SpiCs (SPI_CS_ASSERT);
-  SpiSend (0x01);
-  SpiSend (Status);
-  SpiCs (SPI_CS_RELEASE);
-
-  return SpiWaitBusy ();
-}
-
-/**
-  Erase one 4K sector at the given absolute flash offset.
-**/
-STATIC
-EFI_STATUS
-SpiEraseSector (
-  IN UINTN  FlashOffset
-  )
-{
-  EFI_STATUS  Status;
-
-  SpiInit ();
-  Status = SpiWriteStatus (0x00);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  Status = SpiWriteEnable ();
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  SpiCs (SPI_CS_ASSERT);
-  SpiSend (NOR_ERASE_4K);
-  SpiSend ((UINT8)(FlashOffset >> 16));
-  SpiSend ((UINT8)(FlashOffset >> 8));
-  SpiSend ((UINT8)FlashOffset);
-  SpiCs (SPI_CS_RELEASE);
-
-  return SpiWaitBusy ();
-}
-
-/**
-  Program a single byte.
-**/
-STATIC
-EFI_STATUS
-SpiProgramByte (
-  IN UINTN  FlashOffset,
-  IN UINT8  Value
-  )
-{
-  EFI_STATUS  Status;
-
-  Status = SpiWriteEnable ();
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  SpiCs (SPI_CS_ASSERT);
-  SpiSend (NOR_PROGRAM);
-  SpiSend ((UINT8)(FlashOffset >> 16));
-  SpiSend ((UINT8)(FlashOffset >> 8));
-  SpiSend ((UINT8)FlashOffset);
-  SpiSend (Value);
-  SpiCs (SPI_CS_RELEASE);
-
-  return SpiWaitBusy ();
-}
-
-/**
-  Read from flash through the XIP window.
-**/
-EFI_STATUS
-EFIAPI
-NorFlashReadBlocks (
-  IN UINTN    DeviceBaseAddress,
-  IN UINTN    RegionBaseAddress,
-  IN EFI_LBA  Lba,
-  IN EFI_LBA  LastBlock,
-  IN UINT32   BlockSize,
-  IN UINTN    BufferSizeInBytes,
-  OUT VOID    *Buffer
-  )
-{
-  UINTN  StartAddress;
-
-  //
-  // Only the last block can be partially read.
-  //
-  if ((Lba > LastBlock) ||
-      (BufferSizeInBytes > ((UINTN)LastBlock - (UINTN)Lba + 1) * BlockSize) ||
-      ((BufferSizeInBytes % BlockSize) != 0 && ((UINTN)Lba != LastBlock)))
-  {
+  Remaining = *Count;
+  *Count = 0;
+  if (!InStore (Base, Address, Remaining)) {
     return EFI_INVALID_PARAMETER;
   }
-
-  StartAddress = GET_NOR_BLOCK_ADDRESS (RegionBaseAddress, Lba, BlockSize);
-
-  CopyMem (Buffer, (VOID *)StartAddress, BufferSizeInBytes);
-
-  return EFI_SUCCESS;
-}
-
-EFI_STATUS
-EFIAPI
-NorFlashRead (
-  IN UINTN    DeviceBaseAddress,
-  IN UINTN    RegionBaseAddress,
-  IN EFI_LBA  Lba,
-  IN UINT32   BlockSize,
-  IN UINTN    Size,
-  IN UINTN    Offset,
-  IN UINTN    BufferSizeInBytes,
-  OUT VOID    *Buffer
-  )
-{
-  UINTN  StartAddress;
-
-  if (BufferSizeInBytes > Size) {
-    return EFI_INVALID_PARAMETER;
-  }
-
-  StartAddress = GET_NOR_BLOCK_ADDRESS (RegionBaseAddress, Lba, BlockSize) + Offset;
-
-  CopyMem (Buffer, (VOID *)StartAddress, BufferSizeInBytes);
-
-  return EFI_SUCCESS;
-}
-
-/**
-  Program a buffer into a single block. The block must have been erased
-  beforehand; the variable services / FTW layer guarantee this.
-**/
-EFI_STATUS
-EFIAPI
-NorFlashWriteSingleBlock (
-  IN UINTN      DeviceBaseAddress,
-  IN UINTN      RegionBaseAddress,
-  IN EFI_LBA    Lba,
-  IN UINT32     LastBlock,
-  IN UINT32     BlockSize,
-  IN UINTN      Size,
-  IN UINTN      Offset,
-  IN OUT UINTN  *NumBytes,
-  IN UINT8      *Buffer,
-  IN VOID       *ShadowBuffer
-  )
-{
-  UINTN  FlashOffset;
-  UINTN  Count;
-  UINTN  Index;
-
-  Count      = *NumBytes;
-  FlashOffset = GET_NOR_BLOCK_ADDRESS (RegionBaseAddress, Lba, BlockSize) +
-                Offset - FixedPcdGet32 (PcdLoongsonSpiNorBaseAddress);
-
-  for (Index = 0; Index < Count; Index++) {
-    if (SpiProgramByte (FlashOffset + Index, Buffer[Index]) != EFI_SUCCESS) {
-      *NumBytes = Index;
-      return EFI_DEVICE_ERROR;
-    }
-  }
-
-  return EFI_SUCCESS;
-}
-
-EFI_STATUS
-EFIAPI
-NorFlashWriteBlocks (
-  IN UINTN    DeviceBaseAddress,
-  IN UINTN    RegionBaseAddress,
-  IN EFI_LBA  Lba,
-  IN EFI_LBA  LastBlock,
-  IN UINT32   BlockSize,
-  IN UINTN    BufferSizeInBytes,
-  IN VOID     *Buffer
-  )
-{
-  EFI_STATUS  Status;
-  UINTN       StartAddress;
-  UINTN       FlashOffset;
-  UINTN       Remaining;
-  UINTN       Offset;
-  UINT8       *Src;
-
-  if ((Lba > LastBlock) ||
-      (BufferSizeInBytes > ((UINTN)LastBlock - (UINTN)Lba + 1) * BlockSize))
-  {
-    return EFI_INVALID_PARAMETER;
-  }
-
-  StartAddress = GET_NOR_BLOCK_ADDRESS (RegionBaseAddress, Lba, BlockSize);
-  FlashOffset  = StartAddress - FixedPcdGet32 (PcdLoongsonSpiNorBaseAddress);
-
-  Remaining = BufferSizeInBytes;
-  Offset    = 0;
-  Src       = Buffer;
-
   while (Remaining != 0) {
-    Status = SpiProgramByte (FlashOffset + Offset, Src[Offset]);
+    Offset = ChipOffset (Base, Address);
+    Chunk = MIN (Remaining, sizeof (Expected) - (Offset % sizeof (Expected)));
+    CopyMem (Expected, Bytes, Chunk);
+    Status = LsSpiProgramPage ((UINTN)mSpi, Offset, Expected, Chunk);
+    ReadStatus = LsSpiRead ((UINTN)mSpi, Offset, (VOID *)Address, Chunk);
     if (EFI_ERROR (Status)) {
+      return Status;
+    }
+    if (EFI_ERROR (ReadStatus)) {
+      return ReadStatus;
+    }
+    if (CompareMem ((VOID *)Address, Expected, Chunk) != 0) {
       return EFI_DEVICE_ERROR;
     }
-
-    Offset++;
-    Remaining--;
+    *Count += Chunk;
+    Remaining -= Chunk;
+    Address += Chunk;
+    Bytes += Chunk;
   }
-
   return EFI_SUCCESS;
 }
 
-EFI_STATUS
-EFIAPI
-NorFlashEraseSingleBlock (
-  IN UINTN  DeviceBaseAddress,
-  IN UINTN  BlockAddress
-  )
+EFI_STATUS EFIAPI
+NorFlashEraseSingleBlock (IN UINTN DeviceBaseAddress, IN UINTN BlockAddress)
 {
-  return SpiEraseSector (BlockAddress - FixedPcdGet32 (PcdLoongsonSpiNorBaseAddress));
-}
+  EFI_STATUS Status;
+  EFI_STATUS ReadStatus;
+  UINT32 Offset;
 
-EFI_STATUS
-EFIAPI
-NorFlashUnlockSingleBlockIfNecessary (
-  IN UINTN  DeviceBaseAddress,
-  IN UINTN  BlockAddress
-  )
-{
-  return EFI_SUCCESS;
-}
-
-EFI_STATUS
-EFIAPI
-NorFlashUnlockAndEraseSingleBlock (
-  IN UINTN  DeviceBaseAddress,
-  IN UINTN  BlockAddress
-  )
-{
-  return NorFlashEraseSingleBlock (DeviceBaseAddress, BlockAddress);
-}
-
-EFI_STATUS
-EFIAPI
-NorFlashWriteSingleWord (
-  IN UINTN   DeviceBaseAddress,
-  IN UINTN   WordAddress,
-  IN UINT32  WriteData
-  )
-{
-  UINTN  Index;
-
-  for (Index = 0; Index < 4; Index++) {
-    EFI_STATUS  Status;
-
-    Status = SpiProgramByte (
-               WordAddress - FixedPcdGet32 (PcdLoongsonSpiNorBaseAddress) + Index,
-               (UINT8)(WriteData >> (Index * 8))
-               );
-    if (EFI_ERROR (Status)) {
+  if (!InStore (DeviceBaseAddress, BlockAddress, SIZE_4KB) ||
+      (((BlockAddress - DeviceBaseAddress) % SIZE_4KB) != 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  Offset = ChipOffset (DeviceBaseAddress, BlockAddress);
+  Status = LsSpiEraseSector ((UINTN)mSpi, Offset);
+  ReadStatus = LsSpiRead ((UINTN)mSpi, Offset, (VOID *)BlockAddress, SIZE_4KB);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  if (EFI_ERROR (ReadStatus)) {
+    return ReadStatus;
+  }
+  for (UINTN Index = 0; Index < SIZE_4KB; ++Index) {
+    if (((UINT8 *)BlockAddress)[Index] != 0xff) {
       return EFI_DEVICE_ERROR;
     }
   }
-
   return EFI_SUCCESS;
 }
 
-EFI_STATUS
-EFIAPI
-NorFlashWriteBuffer (
-  IN UINTN   DeviceBaseAddress,
-  IN UINTN   TargetAddress,
-  IN UINTN   BufferSizeInBytes,
-  IN UINT32  *Buffer
-  )
+EFI_STATUS EFIAPI
+NorFlashReadBlocks (IN UINTN Base, IN UINTN Region, IN EFI_LBA Lba, IN EFI_LBA Last,
+  IN UINT32 BlockSize, IN UINTN Size, OUT VOID *Buffer)
 {
-  UINTN  Index;
+  UINTN Address;
+  if ((Lba > Last) || (BlockSize != SIZE_4KB) ||
+      (Lba >= FixedPcdGet32 (PcdLoongsonSpiNorVarStoreSize) / BlockSize)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  Address = GET_NOR_BLOCK_ADDRESS (Region, Lba, BlockSize);
+  if (!InStore (Base, Address, Size)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  CopyMem (Buffer, (VOID *)Address, Size);
+  return EFI_SUCCESS;
+}
 
-  for (Index = 0; Index < BufferSizeInBytes; Index++) {
-    EFI_STATUS  Status;
+EFI_STATUS EFIAPI
+NorFlashRead (IN UINTN Base, IN UINTN Region, IN EFI_LBA Lba, IN UINT32 BlockSize,
+  IN UINTN RegionSize, IN UINTN Offset, IN UINTN Size, OUT VOID *Buffer)
+{
+  UINTN Address;
+  if ((BlockSize != SIZE_4KB) || (Lba >= RegionSize / BlockSize) ||
+      (Offset > BlockSize) || (Size > BlockSize - Offset)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  Address = GET_NOR_BLOCK_ADDRESS (Region, Lba, BlockSize) + Offset;
+  if (!InStore (Base, Address, Size)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  CopyMem (Buffer, (VOID *)Address, Size);
+  return EFI_SUCCESS;
+}
 
-    Status = SpiProgramByte (
-               TargetAddress - FixedPcdGet32 (PcdLoongsonSpiNorBaseAddress) + Index,
-               ((UINT8 *)Buffer)[Index]
-               );
-    if (EFI_ERROR (Status)) {
-      return EFI_DEVICE_ERROR;
+EFI_STATUS EFIAPI
+NorFlashWriteSingleBlock (IN UINTN Base, IN UINTN Region, IN EFI_LBA Lba,
+  IN UINT32 Last, IN UINT32 BlockSize, IN UINTN RegionSize, IN UINTN Offset,
+  IN OUT UINTN *Count, IN UINT8 *Buffer, IN VOID *ShadowBuffer)
+{
+  UINTN Block;
+  UINTN Size;
+  UINTN Index;
+  EFI_STATUS Status;
+
+  if ((BlockSize != SIZE_4KB) || (Lba > Last) || (Lba >= RegionSize / BlockSize) ||
+      (Offset >= BlockSize) || (*Count > BlockSize - Offset)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  Block = GET_NOR_BLOCK_ADDRESS (Region, Lba, BlockSize);
+  if (!InStore (Base, Block, BlockSize)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  for (Index = 0; Index < *Count; ++Index) {
+    if ((Buffer[Index] & ~((UINT8 *)Block)[Offset + Index]) != 0) {
+      if (ShadowBuffer == NULL) {
+        return EFI_INVALID_PARAMETER;
+      }
+      CopyMem (ShadowBuffer, (VOID *)Block, BlockSize);
+      CopyMem ((UINT8 *)ShadowBuffer + Offset, Buffer, *Count);
+      Status = NorFlashEraseSingleBlock (Base, Block);
+      if (!EFI_ERROR (Status)) {
+        Size = BlockSize;
+        Status = Program (Base, Block, ShadowBuffer, &Size);
+      }
+      if (EFI_ERROR (Status)) {
+        *Count = 0;
+      }
+      return Status;
     }
   }
-
-  return EFI_SUCCESS;
+  return Program (Base, Block + Offset, Buffer, Count);
 }
 
-EFI_STATUS
-EFIAPI
-NorFlashWriteFullBlock (
-  IN UINTN     DeviceBaseAddress,
-  IN UINTN     RegionBaseAddress,
-  IN EFI_LBA   Lba,
-  IN UINT32    *DataBuffer,
-  IN UINT32    BlockSizeInWords
-  )
+EFI_STATUS EFIAPI
+NorFlashWriteBlocks (IN UINTN Base, IN UINTN Region, IN EFI_LBA Lba, IN EFI_LBA Last,
+  IN UINT32 BlockSize, IN UINTN Size, IN VOID *Buffer)
 {
-  UINTN  FlashOffset;
-
-  FlashOffset = GET_NOR_BLOCK_ADDRESS (RegionBaseAddress, Lba, BlockSizeInWords * 4) -
-                FixedPcdGet32 (PcdLoongsonSpiNorBaseAddress);
-
-  return NorFlashWriteBuffer (
-           DeviceBaseAddress,
-           FixedPcdGet32 (PcdLoongsonSpiNorBaseAddress) + FlashOffset,
-           BlockSizeInWords * 4,
-           DataBuffer
-           );
+  if ((BlockSize != SIZE_4KB) || (Lba > Last) ||
+      (Lba >= FixedPcdGet32 (PcdLoongsonSpiNorVarStoreSize) / BlockSize)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  return Program (Base, GET_NOR_BLOCK_ADDRESS (Region, Lba, BlockSize), Buffer, &Size);
 }
 
-EFI_STATUS
-EFIAPI
-NorFlashReset (
-  IN UINTN  DeviceBaseAddress
-  )
+EFI_STATUS EFIAPI
+NorFlashUnlockSingleBlockIfNecessary (IN UINTN Base, IN UINTN Block)
 {
-  SpiInit ();
+  return InStore (Base, Block, SIZE_4KB) ? EFI_SUCCESS : EFI_INVALID_PARAMETER;
+}
+
+EFI_STATUS EFIAPI
+NorFlashUnlockAndEraseSingleBlock (IN UINTN Base, IN UINTN Block)
+{
+  return NorFlashEraseSingleBlock (Base, Block);
+}
+
+EFI_STATUS EFIAPI
+NorFlashWriteSingleWord (IN UINTN Base, IN UINTN Address, IN UINT32 Data)
+{
+  UINTN Size = sizeof (Data);
+  return Program (Base, Address, (UINT8 *)&Data, &Size);
+}
+
+EFI_STATUS EFIAPI
+NorFlashWriteBuffer (IN UINTN Base, IN UINTN Address, IN UINTN Size, IN UINT32 *Buffer)
+{
+  return Program (Base, Address, (UINT8 *)Buffer, &Size);
+}
+
+EFI_STATUS EFIAPI
+NorFlashWriteFullBlock (IN UINTN Base, IN UINTN Region, IN EFI_LBA Lba,
+  IN UINT32 *Buffer, IN UINT32 BlockSizeInWords)
+{
+  UINTN Size = SIZE_4KB;
+  if ((BlockSizeInWords != Size / sizeof (UINT32)) ||
+      (Lba >= FixedPcdGet32 (PcdLoongsonSpiNorVarStoreSize) / Size)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  return Program (Base, GET_NOR_BLOCK_ADDRESS (Region, Lba, Size), (UINT8 *)Buffer, &Size);
+}
+
+EFI_STATUS EFIAPI
+NorFlashReset (IN UINTN DeviceBaseAddress)
+{
+  /* Operations restore XIP mode and release CS before they return. */
   return EFI_SUCCESS;
 }

@@ -181,21 +181,8 @@ ddr3_leveling:
 	st.b      $a0, $t1, 0x7
 
 #endif
-/* 1. wait until init done (有界：MC 不报 init done 时不能永远自旋；
-   $t0 在本函数里是纯临时量（文件头注释：GET_NUMBER_OF_SLICES 把
-   $t0 当输出改写），掩码提到循环外，脱身后让后续流程继续跑，
-   失败至少是可观测的) */
-	li.d     $t1, 0x160
-	or      $t1, $t1, $t8
-	li.d     $t4, 0x00000000ff000000
-	li.d     $t0, 0x10000000
-wait_dram_init_done:
-	ld.d      $a0, $t1, 0x0
-	and     $a0, $a0, $t4
-	bnez     $a0, .Ldram_init_seen
-	addi.d   $t0, $t0, -1
-	bnez     $t0, wait_dram_init_done
-.Ldram_init_seen:
+/* Do not start leveling until the memory controller acknowledges init. */
+	bl      WaitDdrInitDone
 
 write_leveling:
 	MM_PRINTSTR("\r\nwrite leveling begin\r\n")
@@ -1230,12 +1217,7 @@ reset_init_start_new:
 	li.d     $a0, 0x1
 	st.b      $a0, $t1, 0x0
 
-wait_init_done_new:
-	li.d     $t1, 0x160
-	or      $t1, $t1, $t8
-	ld.b      $a0, $t1, 0x3
-	beqz    $a0, wait_init_done_new
-	nop
+	bl      WaitDdrInitDone
 
 reset_init_start_new2:
 	li.d     $t1, 0x18
@@ -1246,12 +1228,7 @@ reset_init_start_new2:
 	li.d     $a0, 0x1
 	st.b      $a0, $t1, 0x0
 
-wait_init_done_new2:
-	li.d     $t1, 0x160
-	or      $t1, $t1, $t8
-	ld.b      $a0, $t1, 0x3
-	beqz    $a0, wait_init_done_new2
-	nop
+	bl      WaitDdrInitDone
 #endif
 
 	MM_PRINTSTR("\r\nwrite leveling finist.h and gate leveling begin\r\n")
@@ -1568,12 +1545,7 @@ reset_init_start:
 	li.d     $a0, 0x1
 	st.b      $a0, $t1, 0x0
 
-wait_init_done:
-	li.d     $t1, 0x160
-	or      $t1, $t1, $t8
-	ld.b      $a0, $t1, 0x3
-	beqz    $a0, wait_init_done
-	nop
+	bl      WaitDdrInitDone
 
 /* 0 to 1 */
 	GET_NUMBER_OF_SLICES
@@ -2960,14 +2932,7 @@ reset_init_start3:
 	ori     $a0, $a0, 0x1
 	st.d      $a0, $t1, 0x0
 
-wait_init_done3:
-	li.d     $t1, 0x160
-	or      $t1, $t1, $t8
-	ld.d      $a0, $t1, 0x0
-	li.d     $t4, 0x00000000ff000000
-	and     $a0, $a0, $t4
-	beqz    $a0, wait_init_done3
-	nop
+	bl      WaitDdrInitDone
 
 #ifdef DDR_DLL_BYPASS //bypass dll_wrdqs, dll_wrdata and  dll_rddqs_p/n
 	li.d     $t1, 0x0
@@ -3136,8 +3101,13 @@ test_memory:
 	li.d     $t1, 0x0
 	st.b      $t1, $t8, 0x7
 
+    b       .LleaveLeveling
+
 leveling_failed:
-	MM_PRINTSTR("Leveling failed!\r\n")
+    MM_PRINTSTR("LS2K1000LA SEC: DDR leveling failed\r\n")
+    b       PreMemHalt
+
+.LleaveLeveling:
 	li.d     $t1, 0x180
 	or      $t1, $t1, $t8
 	ld.d      $a0, $t1, 0x0
@@ -3148,6 +3118,27 @@ leveling_failed:
 	or    $ra, $s5, $zero
     jirl    $zero, $ra, 0
 	nop
+
+/* The PMON leveling entry preserves its caller's return address in s5.
+ * Byte 3 of MC register 0x160 is the same init-done field at all five
+ * restart points. tp is the macro scratch register in this assembly. */
+WaitDdrInitDone:
+    li.w    $tp, 0x1000000
+1:
+    ld.bu   $a0, $t8, 0x163
+    bnez    $a0, 2f
+    addi.w  $tp, $tp, -1
+    bnez    $tp, 1b
+DdrInitTimeout:
+    la.pcrel $a0, .LddrInitTimeout
+    bl      stringserial
+    b       PreMemHalt
+2:
+    jr      $ra
+.section .rodata
+.LddrInitTimeout:
+    .asciz "LS2K1000LA SEC: DDR init timeout\r\n"
+.text
 
 LEAF(hexserial4)
 	or	$a2, $ra, $zero

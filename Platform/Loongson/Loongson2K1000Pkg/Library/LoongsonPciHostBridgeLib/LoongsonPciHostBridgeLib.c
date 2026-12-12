@@ -3,8 +3,8 @@
 
   Single root bridge covering the internal PCIe complex:
     bus   : 0x00 - 0xFF
-    io    : 0x18008000 - 0x1800FFFF
-    memory: 0x60000000 - 0x7FFFFFFF
+    I/O ports 0x8000 - 0xFFFF (CPU window 0x18008000 - 0x1800FFFF)
+    memory: 0x40100000 - 0x5FFFFFFF
     config: 0xFE00000000 - 0xFE1FFFFFFF (Loongson compressed ECAM,
             handled by LoongsonPciLib)
 
@@ -30,9 +30,9 @@
 //
 STATIC PCI_ROOT_BRIDGE_APERTURE  mNonExistAperture = { MAX_UINT64, 0 };
 
-STATIC PCI_ROOT_BRIDGE_APERTURE  mIoAperture  = { 0x18008000, 0x1800FFFF };
+STATIC PCI_ROOT_BRIDGE_APERTURE  mIoAperture  = { 0x8000, 0xFFFF };
 
-STATIC PCI_ROOT_BRIDGE_APERTURE  mMemAperture = { 0x60000000, 0x7FFFFFFF };
+STATIC PCI_ROOT_BRIDGE_APERTURE  mMemAperture = { 0x40100000, 0x5FFFFFFF };
 
 /**
   Return all the root bridge instances in an array.

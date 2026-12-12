@@ -16,9 +16,9 @@ formset
   help      = STRING_TOKEN(STR_OC_FORMSET_HELP),
   classguid = EFI_HII_PLATFORM_SETUP_FORMSET_CLASS_GUID,
 
-  efivarstore LOONGSON_OC_CONFIG,
+  // Route through ConfigAccess so a fresh chip also has an authoritative default.
+  varstore LOONGSON_OC_CONFIG,
     varid     = LOONGSON_OC_VAR_ID,
-    attribute = 0x00000003,             // EFI_VARIABLE_NON_VOLATILE | BOOTSERVICE_ACCESS
     name      = LoongsonOcCfg,
     guid      = LOONGSON_OC_VAR_GUID;
 
@@ -28,14 +28,17 @@ formset
     oneof varid  = LoongsonOcCfg.CpuFreq,
       prompt      = STRING_TOKEN(STR_OC_CPU_FREQ),
       help        = STRING_TOKEN(STR_OC_CPU_FREQ_HELP),
-      option text = STRING_TOKEN(STR_OC_CPU_800),  value = 0x00, flags = DEFAULT;
+      option text = STRING_TOKEN(STR_OC_CPU_800),  value = OC_CPU_800, flags = 0;
       option text = STRING_TOKEN(STR_OC_CPU_900),  value = 0x01, flags = 0;
-      option text = STRING_TOKEN(STR_OC_CPU_1000), value = 0x02, flags = 0;
+      option text = STRING_TOKEN(STR_OC_CPU_1000), value = OC_CPU_DEFAULT, flags = DEFAULT;
       option text = STRING_TOKEN(STR_OC_CPU_1100), value = 0x03, flags = 0;
       option text = STRING_TOKEN(STR_OC_CPU_1200), value = 0x04, flags = 0;
     endoneof;
 
     subtitle text = STRING_TOKEN(STR_OC_NOTE);
+    subtitle text = STRING_TOKEN(STR_OC_DDR);
+    subtitle text = STRING_TOKEN(STR_OC_POWER);
+    subtitle text = STRING_TOKEN(STR_OC_UART);
 
   endform;
 

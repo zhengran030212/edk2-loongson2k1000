@@ -29,10 +29,12 @@
   BaseLib
   BaseMemoryLib
   DebugLib
+  DevicePathLib
   HiiLib
   IoLib
   MemoryAllocationLib
   UefiBootServicesTableLib
+  UefiBootManagerLib
   UefiDriverEntryPoint
   UefiLib
   UefiHiiServicesLib
@@ -42,5 +44,8 @@
   gEfiHiiConfigAccessProtocolGuid                ## PRODUCES
   gEfiDevicePathProtocolGuid                    ## PRODUCES
 
+[Guids]
+  gEfiGlobalVariableGuid                         ## CONSUMES
+
 [Depex]
-  TRUE
+  gEfiVariableArchProtocolGuid

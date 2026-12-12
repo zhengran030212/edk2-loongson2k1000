@@ -15,7 +15,7 @@
 #include <Library/PcdLib.h>
 #include <Library/ResetSystemLib.h>
 
-#define PMC_BASE  ((UINTN)(0x9000000000000000ULL | (UINT64)FixedPcdGet32 (PcdLoongsonPmcBaseAddress)))
+#define PMC_BASE  ((UINTN)(0x8000000000000000ULL | (UINT64)FixedPcdGet32 (PcdLoongsonPmcBaseAddress)))
 
 /**
   This function causes the system to perform a warm reset.

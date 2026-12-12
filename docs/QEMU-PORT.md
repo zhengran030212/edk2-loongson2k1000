@@ -1,5 +1,7 @@
 # QEMU `ls2k` 机器：3.1 → 8.2 移植与外设建模（进行中）
 
+> 以下为 2026 年 9 月的历史记录。板主反馈此前发布镜像均未在其板上正常开机。 当前版本、模拟器及实机状态见[本次复核](REVIEW.md)。
+
 > 本文件记录**「把 QEMU 缺的外设建模出来，再在模拟器里闭环」**这条线的进行中工作。
 > 真机侧的问题索引见 [STATUS.md](STATUS.md)，镜像/上机时间线见 [BRINGUP.md](BRINGUP.md)。
 > **2026-09-17：闭环达成 ✅** 同一份 UEFI.fd 在新 QEMU 上从 SEC 一路跑到 `Shell>`，
@@ -95,6 +97,8 @@ export PATH=/Applications/Docker.app/Contents/Resources/bin:$PATH
 /* I2C1 @ APBBASE+0x1800，教育派在此挂 SII9022A @ 0x39 */
 i2c_slave_create_simple(bus, "sii9022", 0x39);
 ```
+
+这段 I²C1 接法对应九月的自建模型和 PAI_UDB 参考板。教育派的 SiI9022 接在 DVO0 / I²C0，板级驱动的双总线实测见[教育派 HDMI 接线](MODERN-SETUP.md#教育派-hdmi-接线)。
 
 （`hw/loongarch/2k1000.c` 中 APBBASE=`0x1fe20000`、CFGBASE=`0x1fe00000`、
 GPUBASE=`0xd0000000`。）

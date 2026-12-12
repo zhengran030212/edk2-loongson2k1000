@@ -19,17 +19,6 @@
   DEFINE BOARD_MIN = FALSE
 !endif
 
-#
-# SKIP_SCACHE_LOCK is passed on the command line for the QEMU regression build
-# only: the ls2k machine model raises ADE on the scache-lock register writes
-# (no device at 0x1fe00200), which kills the emulated boot before the banner.
-# Board images must NOT pass it - on silicon the lock is what makes the
-# pre-DRAM stack real.  See Sec/LoongArch64/Start.S.
-#
-!ifndef SKIP_SCACHE_LOCK
-  DEFINE SKIP_SCACHE_LOCK = FALSE
-!endif
-
 ################################################################################
 #
 # Defines Section - statements that will be processed to create a Makefile.
@@ -66,50 +55,8 @@
   GCC:*_*_*_CC_FLAGS = -D DISABLE_NEW_DEPRECATED_INTERFACES
 
   #
-  # PREMEM_STACK_TOP is consumed by the SEC assembly (Start.S); the board default
-  # is set in Loongson2K1000Pkg.fdf.inc and can be overridden from the command
-  # line (build -D PREMEM_STACK_TOP=0x90040000) for the QEMU smoke test.
-  #
-  # It has to go through PP_FLAGS, not CC_FLAGS: EDK2 assembles .S files with
-  # `$(PP) $(PP_FLAGS)` followed by `$(ASM) $(ASM_FLAGS)`, and CC_FLAGS never
-  # reaches either of those two steps - which is why the override silently had
-  # no effect on the stack constant until it was moved here.
-  #
-  #
-  # DDR configuration word for the memory controller, taken from the factory
-  # PMON binary for this board: its `li.d $s1, ...` at flash offset 0x1648
-  # loads 0xc0a18404, while the ported assembly's fallback (and the generic
-  # PMON source default) is 0xf0a31004.  With the wrong word the DDR3 init
-  # hangs, which is exactly where the board stopped (three beeps, never four).
-  #
-  #
-  # DDR bring-up values for this board, read out of the factory PMON image
-  # rather than guessed: a byte-level diff of the DDR3 parameter table between
-  # that binary and our build shows these six knobs differ, and every one of
-  # them is a per-board DRAM setting (DLL, ODT, drive strength, reset pad).
-  # With any of them wrong the DDR init hangs, which is where the board stopped
-  # (three beeps, never four).
-  #
-  #   $s1                 0xc0a18404            (li.d $s1 at flash 0x1648)
-  #   DDR_PARAM_018       0x3030303016100000    (table entry 3)
-  #   DDR_PARAM_140       0x00030000010f01ff    (entry 40)
-  #   LS2K_STR                                  (clears bit 48 of entry 42)
-  #   entries 56 and 62 are set directly in loongson_mc2_param.S -- their
-  #   macros ignore a -D override on this branch.
-  #
-  #
-  # BOOT_CRMD is the CRMD value the SEC entry writes: the board value is 0xb8
-  # (field-proven) and the emulator needs 0xa8.  Both defaults live in
-  # Loongson2K1000Pkg.fdf.inc; the emulator overrides it with
-  #   build -D BOOT_CRMD=0xa8
-  # It has to travel through PP_FLAGS for the same reason PREMEM_STACK_TOP
-  # does: Start.S is assembled from `$(PP) $(PP_FLAGS)`.
-  #
-!if $(SKIP_SCACHE_LOCK) == TRUE
-  GCC:*_*_*_PP_FLAGS = -D BOOT_CRMD=$(BOOT_CRMD) -D PREMEM_STACK_TOP=$(PREMEM_STACK_TOP) -D DDR_S1=0xc0a18404 -D DDR_PARAM_018=0x3030303016100000 -D DDR_PARAM_140=0x00030000010f01ff -D LS2K_STR -D QEMU_SKIP_SCACHE_LOCK
-!else
-  GCC:*_*_*_PP_FLAGS = -D BOOT_CRMD=$(BOOT_CRMD) -D PREMEM_STACK_TOP=$(PREMEM_STACK_TOP) -D DDR_S1=0xc0a18404 -D DDR_PARAM_018=0x3030303016100000 -D DDR_PARAM_140=0x00030000010f01ff -D LS2K_STR
-!endif
+  # Board DDR3 timing and geometry used by the register-only PMON sequence.
+  GCC:*_*_*_PP_FLAGS = -D DDR_S1=0xc0a18404 -D DDR_PARAM_018=0x3030303016100000 -D DDR_PARAM_140=0x00030000010f01ff -D LS2K_STR
 
 [BuildOptions.LOONGARCH64.EDKII.SEC]
   *_*_*_CC_FLAGS                 =
@@ -189,7 +136,7 @@
   UefiUsbLib                       | MdePkg/Library/UefiUsbLib/UefiUsbLib.inf
   SerializeVariablesLib            | OvmfPkg/Library/SerializeVariablesLib/SerializeVariablesLib.inf
   CustomizedDisplayLib             | Platform/Loongson/Loongson2K1000Pkg/Library/LoongsonSetupThemeLib/CustomizedDisplayLib.inf
-  LvglLib                          | LvglPkg/Library/LvglLib/LvglLib.inf
+!include Platform/Loongson/Loongson2K1000Pkg/ModernSetupLibraries.dsc.inc
   DebugPrintErrorLevelLib          | MdePkg/Library/BaseDebugPrintErrorLevelLib/BaseDebugPrintErrorLevelLib.inf
   #
   # Progress log in the SPI NOR: works from SEC up, so early bring-up failures
@@ -238,6 +185,7 @@
 !else
   VirtNorFlashDeviceLib            | Platform/Loongson/Loongson2K1000Pkg/Library/LoongsonSpiNorLib/LoongsonSpiNorFlashDeviceLib.inf
 !endif
+  LoongsonSpiFlashLib               | Platform/Loongson/Loongson2K1000Pkg/Library/LoongsonSpiFlashLib/LoongsonSpiFlashLib.inf
   VirtNorFlashPlatformLib          | Platform/Loongson/Loongson2K1000Pkg/Library/LoongsonSpiNorLib/LoongsonSpiNorFlashPlatformLib.inf
   ShellCEntryLib                   | ShellPkg/Library/UefiShellCEntryLib/UefiShellCEntryLib.inf
 
@@ -274,7 +222,7 @@
   ResourcePublicationLib           | MdePkg/Library/PeiResourcePublicationLib/PeiResourcePublicationLib.inf
   ExtractGuidedSectionLib          | MdePkg/Library/PeiExtractGuidedSectionLib/PeiExtractGuidedSectionLib.inf
   PcdLib                           | MdePkg/Library/PeiPcdLib/PeiPcdLib.inf
-  CpuMmuLib                        | UefiCpuPkg/Library/CpuMmuLib/CpuMmuLib.inf
+  CpuMmuLib                        | Platform/Loongson/Loongson2K1000Pkg/Library/LoongsonCpuMmuLib/LoongsonCpuMmuLib.inf
   CpuMmuInitLib                    | OvmfPkg/LoongArchVirt/Library/CpuMmuInitLib/CpuMmuInitLib.inf
   MpInitLib                        | UefiCpuPkg/Library/MpInitLib/PeiMpInitLib.inf
   PlatformHookLib                  | MdeModulePkg/Library/BasePlatformHookLibNull/BasePlatformHookLibNull.inf
@@ -339,6 +287,7 @@
    gEfiMdeModulePkgTokenSpaceGuid.PcdPciBusHotplugDeviceSupport         | FALSE
 
 [PcdsFixedAtBuild]
+  gLoongson2K1000TokenSpaceGuid.PcdKeepSerialConsole | TRUE
 ## BaseLib ##
   gEfiMdePkgTokenSpaceGuid.PcdMaximumUnicodeStringLength               | 1000000
   gEfiMdePkgTokenSpaceGuid.PcdMaximumAsciiStringLength                 | 1000000
@@ -384,38 +333,26 @@
   gUefiCpuPkgTokenSpaceGuid.PcdCpuCoreCrystalClockFrequency             | 100000000
 
   # Default the BIOS UI to Simplified Chinese (user-switchable in the FrontPage).
+  gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultLang                | "zho"
+  gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultLangCodes           | "engfrazhorus"
   gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultPlatformLang        | "zh-Hans"
-  gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultPlatformLangCodes   | "en-US;fr-FR;zh-Hans"
+  gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultPlatformLangCodes   | "en-US;fr-FR;zh-Hans;ru-RU"
 
   gEfiMdeModulePkgTokenSpaceGuid.PcdBootManagerMenuFile                | { 0xdc, 0x5b, 0xc2, 0xee, 0xf2, 0x67, 0x95, 0x4d, 0xb1, 0xd5, 0xf8, 0x1b, 0x20, 0x39, 0xd1, 0x1d }
 
-  # UEFI variable store lives in the SPI NOR behind the firmware volume.  The
-  # offsets come from the layout table in Loongson2K1000Pkg.fdf.inc so that a
-  # later move cannot desync the DSC from the FDF/SEC view of the chip.
-  gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageVariableBase64       | $(FW_BASE_ADDRESS) + $(FLASH_VARSTORE_OFFSET)
+  # VirtNorFlashDxe reads mapped FVB headers directly. Reserve a DRAM
+  # mirror for that ABI. Only the board backend persists it in the SPI tail.
+  gLoongson2K1000TokenSpaceGuid.PcdDxeStoreOffset                      | $(DXE_STORE_OFFSET)
+  gLoongson2K1000TokenSpaceGuid.PcdDxeStoreSize                        | $(DXE_STORE_SIZE)
+  gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiNorVarStoreOffset        | $(FLASH_VARSTORE_OFFSET)
+  gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageVariableBase64       | $(VAR_MIRROR_BASE)
   gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageVariableSize         | $(FLASH_VARSTORE_SIZE)
-  gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageFtwWorkingBase64     | $(FW_BASE_ADDRESS) + $(FLASH_FTW_WORK_OFFSET)
+  gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageFtwWorkingBase64     | $(VAR_MIRROR_BASE) + $(FLASH_FTW_WORK_OFFSET) - $(FLASH_VARSTORE_OFFSET)
   gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageFtwWorkingSize       | $(FLASH_FTW_WORK_SIZE)
-  gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageFtwSpareBase64       | $(FW_BASE_ADDRESS) + $(FLASH_FTW_SPARE_OFFSET)
+  gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageFtwSpareBase64       | $(VAR_MIRROR_BASE) + $(FLASH_FTW_SPARE_OFFSET) - $(FLASH_VARSTORE_OFFSET)
   gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageFtwSpareSize         | $(FLASH_FTW_SPARE_SIZE)
 
 !if $(QEMU_FIT) == TRUE
-  #
-  # QEMU smoke build: the emulator only backs the first 1MB of the SPI NOR
-  # with the firmware image and drops every write in the flash window, so no
-  # variable store can ever be formatted there.  Park it in the 16MB DRAM hole
-  # between the end of the low DDR window (LS2K1000_LOW_RAM_LIMIT, 0x0F000000)
-  # and the start of the SoC MMIO window (0x10000000) instead, and let
-  # LoongsonQemuNorFlashDeviceLib implement NOR semantics on that DRAM.  The
-  # window is deliberately absent from the platform's resource HOBs, which is
-  # what lets VirtNorFlashDxe's gDS->AddMemorySpace() for it succeed.
-  #
-  gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiNorBaseAddress           | 0x0F000000
-  gLoongson2K1000TokenSpaceGuid.PcdLoongsonSpiNorVarStoreOffset        | 0x0
-  gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageVariableBase64       | 0x0F000000
-  gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageFtwWorkingBase64     | 0x0F040000
-  gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageFtwSpareBase64       | 0x0F050000
-
   #
   # QEMU_FIT also drops SetupBrowserDxe/DisplayEngineDxe, so
   # gEfiFormBrowser2ProtocolGuid is never installed.  BmRepairAllControllers()
@@ -440,7 +377,6 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdPciDisableBusEnumeration           | FALSE
   gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution          | 1024
   gEfiMdeModulePkgTokenSpaceGuid.PcdVideoVerticalResolution            | 768
-  gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut                      | 3
 
   gEfiMdeModulePkgTokenSpaceGuid.PcdSetupVideoHorizontalResolution     | 1024
   gEfiMdeModulePkgTokenSpaceGuid.PcdSetupVideoVerticalResolution       | 768
@@ -464,7 +400,10 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdBrowserFieldBackgroundHighlightColor| 0x07
   gEfiMdeModulePkgTokenSpaceGuid.PcdBrowserSubtitleTextColor            | 0x0E
 
-  gEfiMdePkgTokenSpaceGuid.PcdPciIoTranslation                         | 0x0
+  gEfiMdePkgTokenSpaceGuid.PcdPciIoTranslation                         | 0x18000000
+
+[PcdsDynamicHii]
+  gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut|L"Timeout"|gEfiGlobalVariableGuid|0x0|3
 
 [PcdsPatchableInModule.common]
   gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterBase|0x0
@@ -480,6 +419,9 @@
   # SEC Phase modules
   #
   Platform/Loongson/Loongson2K1000Pkg/Sec/SecMain.inf
+!if $(QEMU_FIT) == FALSE
+  Platform/Loongson/Loongson2K1000Pkg/SpiFvPei/SpiFvPei.inf
+!endif
 
   #
   # PEI Phase modules
@@ -520,7 +462,7 @@
   MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
   UefiCpuPkg/CpuDxe/CpuDxe.inf {
     <LibraryClasses>
-      CpuMmuLib | UefiCpuPkg/Library/CpuMmuLib/CpuMmuLib.inf
+      CpuMmuLib | Platform/Loongson/Loongson2K1000Pkg/Library/LoongsonCpuMmuLib/LoongsonCpuMmuLib.inf
   }
   MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
   MdeModulePkg/Universal/MonotonicCounterRuntimeDxe/MonotonicCounterRuntimeDxe.inf
@@ -569,6 +511,7 @@
   MdeModulePkg/Bus/Pci/EhciDxe/EhciDxe.inf
   MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
   MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
+  MdeModulePkg/Bus/Usb/UsbMouseAbsolutePointerDxe/UsbMouseAbsolutePointerDxe.inf
   MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
 
   #
@@ -577,7 +520,12 @@
   MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
   MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
   MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
-  FatPkg/EnhancedFatDxe/Fat.inf
+  FatPkg/EnhancedFatDxe/Fat.inf {
+    <PcdsFixedAtBuild>
+      # Try PlatformLang first, then the collation driver included in this FV.
+      gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultPlatformLang|"en-US"
+      gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultLang|"eng"
+  }
   MdeModulePkg/Universal/Disk/UdfDxe/UdfDxe.inf
 
   #
@@ -589,18 +537,20 @@
       PcdLib                           | MdePkg/Library/BasePcdLibNull/BasePcdLibNull.inf
   }
   MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
+!if $(BOARD_MIN) == FALSE
+!include Platform/Loongson/Loongson2K1000Pkg/ModernSetupEngine.dsc.inc
+  ModernSetupPkg/SetupBrowserReview/SetupBrowserDxe.inf
+!else
   MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
   MdeModulePkg/Universal/SetupBrowserDxe/SetupBrowserDxe.inf
+!endif
   MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
   MdeModulePkg/Logo/LogoDxe.inf
 
   MdeModulePkg/Application/BootManagerMenuApp/BootManagerMenuApp.inf
 
-  #
-  # Graphical (LVGL) setup center replaces the text UiApp setup front page.
-  #
 !if $(BOARD_MIN) == FALSE
-  LvglPkg/Application/LvglSetupApp/LvglSetupApp.inf
+!include Platform/Loongson/Loongson2K1000Pkg/ModernSetupComponents.dsc.inc
 !endif
 
   #

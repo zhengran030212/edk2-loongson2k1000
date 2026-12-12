@@ -1,10 +1,8 @@
 /** @file
   NOR flash platform description for Loongson 2K1000LA.
 
-  The SPI NOR is mapped read-only (XIP) at 0x1c000000. A 16MB part is
-  assumed; the UEFI variable store lives in the tail of the 4MB firmware
-  image, right behind FVMAIN_COMPACT (offset 0x370000, see
-  PcdLoongsonSpiNorVarStoreOffset).
+  VirtNorFlashDxe expects the FVB headers at a CPU-readable address.
+  The board backend mirrors the W25Q32 tail in reserved DDR.
 
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
@@ -38,10 +36,10 @@ VirtNorFlashPlatformGetDevices (
 {
   UINTN  FlashBase;
 
-  FlashBase = (UINTN)FixedPcdGet64 (PcdLoongsonSpiNorBaseAddress);
+  FlashBase = (UINTN)FixedPcdGet64 (PcdFlashNvStorageVariableBase64);
 
   mNorFlashDevice.DeviceBaseAddress = FlashBase;
-  mNorFlashDevice.RegionBaseAddress = FlashBase + FixedPcdGet32 (PcdLoongsonSpiNorVarStoreOffset);
+  mNorFlashDevice.RegionBaseAddress = FlashBase;
   mNorFlashDevice.Size              = FixedPcdGet32 (PcdLoongsonSpiNorVarStoreSize);
 
   *NorFlashDescriptions = &mNorFlashDevice;

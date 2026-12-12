@@ -2,9 +2,8 @@
 	.text
 ASM_GLOBAL ASM_PFX(DdrEntryAsm)
 ASM_PFX(DdrEntryAsm):
-	addi.d	$sp, $sp, -16
-	st.d	$ra, $sp, 0
-	st.d	$s2, $sp, 8
+	/* SAVE0 belongs to the BSP until SEC enters C. Neither PLL nor DDR calls the other. */
+	csrwr	$ra, 0x30
 /*
  * Copyright (c) 2021 Loongson Technology Corporation Limited (www.loongson.cn)
  *
@@ -221,6 +220,5 @@ back_start:
 	   `bl DdrEntryAsm` 处也明写 "leaves memory size in $s2" 后把它作为
 	   BOOTLOG_SEC_DDR_DONE 的参数；这里把保存的旧值恢复回去等于把这个
 	   结果丢掉（PMON 的 ddr_entry.S 的 back_start 没有这一步恢复）。 */
-	ld.d	$ra, $sp, 0
-	addi.d	$sp, $sp, 16
+	csrrd	$ra, 0x30
 	jr	$ra
