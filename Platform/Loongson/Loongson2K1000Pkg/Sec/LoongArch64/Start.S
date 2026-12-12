@@ -97,11 +97,11 @@ ASM_PFX(_ModuleEntryPoint):
 	st.w	$t1, $t0, 8
 	dbar	0
 
+	/* No UART or stack dependency for the first reset tone. */
+	bl	LoongsonBeepReset
 	bl	initserial
 	la.pcrel $a0, .LcoldBanner
 	bl	stringserial
-	li.w	$a0, 1
-	bl	LoongsonBeepRaw
 
 	/* PC-relative PMON strings have no link-vs-run delta in this image. */
 	move	$s0, $zero
@@ -266,16 +266,12 @@ OutOfException:
 # End of ApException
 
 
-ASM_PFX(DeadLoop):
-	b	DeadLoop
-# End of DeadLoop
 
 #------------------------------------------------------------------------------
 # Pre-DRAM exception vector, installed by the EENTRY/TLBRENTRY writes in
 # _ModuleEntryPoint.  It is reached for any exception or interrupt taken before
-# the EDK2 vector replaces it, and it says so on the buzzer instead of going
-# silent: a fault taken with a broken stack, or with DRAM still absent, becomes
-# audible instead of being indistinguishable from a hang.
+# the EDK2 vector replaces it, and requests three short tones if GPIO39
+# is accessible, even if the stack or DRAM is unavailable.
 #------------------------------------------------------------------------------
 	.align 12
 ASM_PFX(PreMemExceptionVector):
@@ -288,37 +284,25 @@ ASM_PFX(PreMemExceptionVector):
 	.endr
 
 PreMemExceptionHandler:
-	/* Emit two stackless GPIO39 buzzer pulses, then preserve the exception state. */
-	li.d	$t0, 0x800000001fe00504		/* GPIO39 direction, cleared = output */
-	li.d	$t1, 0x800000001fe00514		/* GPIO39 data */
-	li.w	$t2, 0x80
-	ld.w	$t3, $t0, 0
-	or	$t3, $t3, $t2
-	xor	$t3, $t3, $t2
-	st.w	$t3, $t0, 0
-	li.w	$t4, 2
-4:
-	ld.w	$t3, $t1, 0
-	or	$t3, $t3, $t2
-	st.w	$t3, $t1, 0			/* high */
-	li.w	$t5, 0x2000
-5:
-	addi.w	$t5, $t5, -1
-	bnez	$t5, 5b
-	ld.w	$t3, $t1, 0
-	or	$t3, $t3, $t2
-	xor	$t3, $t3, $t2
-	st.w	$t3, $t1, 0			/* low */
-	li.w	$t5, 0x2000
-6:
-	addi.w	$t5, $t5, -1
-	bnez	$t5, 6b
-	addi.w	$t4, $t4, -1
-	bnez	$t4, 4b
-
-7:
-	b	7b
+	/* A second fault while reporting the first must park, not recurse.
+	 * Keep ERA, ESTAT, BADV and the TLB refill diagnostics untouched. */
+	la.pcrel $t0, DeadLoop
+	bstrpick.d $t0, $t0, 47, 0
+	move	$t1, $t0
+	csrwr	$t0, 0x88
+	li.d	$t0, DMW_CC
+	or	$t1, $t1, $t0
+	csrwr	$t1, 0xc
+	li.w	$a0, 3
+	bl	LoongsonBeepRaw
+	b	DeadLoop
 # End of PreMemExceptionVector
+
+	/* Also a valid exception entry with ECFG.VS = 0. */
+	.align 12
+ASM_PFX(DeadLoop):
+	b	DeadLoop
+
 .section .rodata
 .LddrError:
 	.asciz "LS2K1000LA SEC: DDR stack readback failed\r\n"

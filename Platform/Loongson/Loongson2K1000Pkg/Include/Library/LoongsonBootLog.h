@@ -91,15 +91,10 @@
 #define BOOTLOG_ERR_HANG       0xE2  /* arg: last stage code before the hang */
 
 /**
-  Sound N short beeps on the board's buzzer (GPIO39, the pin the factory PMON
-  beeps with).
+  Emit short tones on GPIO39 when the shared pins are in GPIO mode.
+  Multi-tone codes include a quiet lead-in and low intervals.
 
-  This is the bring-up channel that needs neither a serial console nor a
-  display: the operator hears how far the firmware got and can count the beeps.
-  Called before the corresponding flash log entry, so a hang inside a flash
-  program still leaves the audible progress behind.
-
-  @param[in]  Count  Number of beeps (1..9 sensible).
+  @param[in]  Count  Number of tones, 1..9. Other values do nothing.
 **/
 VOID
 EFIAPI
@@ -108,11 +103,10 @@ LoongsonBootBeep (
   );
 
 /**
-  Play PMON's own beep waveform from assembly.  Defined in Sec/LoongArch64/
-  Start.S: half period 0x2000 iterations of addi.w+nop+bnez, 0x80 half periods
-  per beep, GPIO39.  Needs no stack.
+  Stackless short-tone entry in LoongsonBeepPmon.S, usable before DDR.
+  Uses the constant counter when available and a bounded loop otherwise.
 
-  @param[in]  Count  Number of beeps.
+  @param[in]  Count  Number of tones, 1..9. Other values do nothing.
 **/
 VOID
 LoongsonBeepRaw (
@@ -120,7 +114,7 @@ LoongsonBeepRaw (
   );
 
 /**
-  One long beep, used for the "reached the boot menu" milestone.
+  One continuous long tone on entry to the boot manager, before console setup.
 **/
 VOID
 EFIAPI
@@ -168,12 +162,7 @@ LoongsonBootMark (
   );
 
 /**
-  Play a rising scale from the slowest delay to the fastest.
-
-  Diagnostic, not progress: it exists to find the delay range the buzzer on
-  this board is actually loud in, which depends on an instruction fetch cost
-  that cannot be worked out from the source.  Run it once and listen, then fix
-  the pitch used by LoongsonBootBeep().
+  Legacy diagnostic entry. Plays one short tone.
 **/
 VOID
 EFIAPI

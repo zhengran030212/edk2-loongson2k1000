@@ -274,23 +274,10 @@ LogWrite (
 /* Audible progress (buzzer on GPIO39)                                 */
 /* ------------------------------------------------------------------ */
 
-#define GPIO_DIR_HI   UNCACHED (0x1fe00504)
-#define GPIO_DATA_HI  UNCACHED (0x1fe00514)
-#define BEEP_BIT      0x80u
-
-/**
-  PMON's own waveform, from Start.S.
-
-  Everything audible used to be produced here with a C delay loop, and it never
-  sounded like the factory firmware: PMON's half period is 0x2000 iterations of
-  addi.w + nop + bnez, while this was 0x40..0x200 iterations of a volatile
-  counter - two orders of magnitude off the frequency the element is loud at,
-  which is why the board's owner could not hear it well enough to count beeps.
-  The assembly version is PMON's loop, unchanged, and needs no stack.
-**/
+/* Separate assembly entry for one continuous long tone. */
 VOID
-LoongsonBeepRaw (
-  IN UINTN  Count
+LoongsonBeepLongRaw (
+  VOID
   );
 
 VOID
@@ -308,18 +295,10 @@ LoongsonBootBeepLong (
   VOID
   )
 {
-  LoongsonBeepRaw (3);
+  LoongsonBeepLongRaw ();
 }
 
-/**
-  Kept for its call site, but no longer a scale.
-
-  The sweep existed to find the pitch this board's buzzer is loud at, by
-  wandering through delays and listening for the loudest step.  The answer
-  turned out to be PMON's own half period, so the scale has nothing left to
-  search: it plays one beep, in the waveform that is known to be loud, and the
-  call site still marks the same milestone.
-**/
+/* Compatibility entry for older board diagnostics. */
 VOID
 EFIAPI
 LoongsonBootBeepScale (
