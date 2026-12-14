@@ -116,6 +116,13 @@ DdrProbeRead:
     bl      stringserial
     b       .LprobeDone
 DdrProbeFailed:
+    li.w    $s6, 0xDA
+    move    $s7, $ra
+    move    $s0, $t5
+    move    $s1, $t6
+    move    $s2, $t7
+    move    $s3, $t8
+    bl      DiagRecord
     la.pcrel $a0, .LprobeAddress
     bl      stringserial
     move    $a0, $t5

@@ -3056,12 +3056,15 @@ test_memory:
     b       .LleaveLeveling
 
 leveling_failed:
+	li.w $s6, 0xE1
 	la.pcrel $a0, .LlevelError
 	b	DdrTrainingError
 DdrPreambleFailed:
+	li.w $s6, 0xE2
 	la.pcrel $a0, .LpreambleError
 	b	DdrTrainingError
 DdrReadGateFailed:
+	li.w $s6, 0xE3
 	la.pcrel $a0, .LreadGateError
 	b	DdrTrainingError
 
@@ -3089,6 +3092,7 @@ WaitDdrInitDone:
 	addi.w	$tp, $tp, -1
 	bnez	$tp, 1b
 DdrInitTimeout:
+	li.w $s6, 0xE4
 	la.pcrel $a0, .LddrInitTimeout
 	b	DdrTrainingError
 2:
@@ -3102,6 +3106,7 @@ WaitDdrLevelReady:
 	beqz	$a0, 2f
 	addi.w	$tp, $tp, -1
 	bnez	$tp, 1b
+	li.w $s6, 0xE5
 	la.pcrel $a0, .LlevelReadyTimeout
 	b	DdrTrainingError
 2:
@@ -3115,22 +3120,56 @@ WaitDdrLevelDone:
 	beqz	$a0, 2f
 	addi.w	$tp, $tp, -1
 	bnez	$tp, 1b
+	li.w $s6, 0xE6
 	la.pcrel $a0, .LlevelDoneTimeout
 	b	DdrTrainingError
 2:
 	jr	$ra
 
 DdrWidthMismatch:
+	li.w $s6, 0xE7
 	la.pcrel $a0, .LddrWidthMismatch
 DdrTrainingError:
+	/* Preserve t5..t8, stage in s6 and the caller in s7 for EJTAG. */
+	move	$s7, $ra
+	move	$s0, $t5
+	move	$s1, $t6
+	move	$s2, $t7
+	move	$s3, $t8
+	bl	DiagRecord
 	// Report the last training call site on both early UARTs, without RAM.
-	move	$t0, $ra
+	move	$t0, $s7
 	bl	stringserial
 	move	$a0, $t0
 	bl	hexserial
 	la.pcrel $a0, .LddrNewline
 	bl	stringserial
 	b	PreMemHalt
+
+/* Crash-time diagnostics for bring-up. Save a recognizable header and the
+ * terminal error snapshot into locked L2 cache, readable later over EJTAG
+ * even though DRAM is unavailable. No stack and no DRAM are used. */
+ASM_GLOBAL ASM_PFX(DiagRecord)
+ASM_PFX(DiagRecord):
+	li.d	$t0, 0x800000001fe00240
+	li.d	$t1, 0xfffffffffffc0000
+	st.d	$t1, $t0, 0
+	li.d	$t0, 0x800000001fe00200
+	li.d	$t1, 0x8000000090000000
+	st.d	$t1, $t0, 0
+	dbar	0
+	li.d	$t0, 0x9000000090030000
+	li.d	$t1, 0x4c53324b44494147
+	st.d	$t1, $t0, 0
+	st.d	$s6, $t0, 8
+	st.d	$s7, $t0, 16
+	st.d	$s0, $t0, 24
+	st.d	$s1, $t0, 32
+	st.d	$s2, $t0, 40
+	st.d	$s3, $t0, 48
+	dbar	0
+	jirl	$zero, $ra, 0
+	nop
 .section .rodata
 .LddrWidthMismatch:
 	.asciz "LS2K1000LA SEC: DDR width mismatch, ra="
