@@ -61,7 +61,9 @@ ASM_PFX(_ModuleEntryPoint):
 	or	$t0, $t0, $t1
 	jirl	$zero, $t0, 0
 .Lmapped:
-	li.w	$t0, 0xb0		/* DA=0, PG=1 */
+	/* The real board has no page tables in SEC.  The field-tested v7
+	 * booted with DA=1 here; enabling PG alone traps on the next fetch. */
+	li.w	$t0, 0xb8		/* DA=1, PG=1: SEC has no page tables yet */
 	csrwr	$t0, CSR_CRMD
 	li.w	$t0, (1 << 16)
 	csrxchg	$t0, $t0, 0x200

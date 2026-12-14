@@ -101,6 +101,11 @@ def check(image):
                     require(body <= addr < limit, "SEC entry outside its TE section")
                     te_entries.append(addr)
     require(te_entries == [target], f"reset branch {target:#x} misses SEC entry {te_entries}")
+    # Before page tables exist, the entry switches to mapped mode at .Lmapped.
+    # DA=1 was field-proven on the education board; DA=0 (0xb0) takes a TLB
+    # exception on the very next fetch and only produces three error tones.
+    require(reset[target + 0x44:target + 0x48] == bytes.fromhex("0ce08203"),
+            "SEC mapped-mode switch must set CRMD=0xb8 (DA=1, PG=1)")
 
     store = image[0x100000:]
     for _, kind, data, end in files(store):
