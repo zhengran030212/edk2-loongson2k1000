@@ -26,6 +26,8 @@
 #include <Protocol/PciRootBridgeIo.h>
 #include <Protocol/SimpleTextOut.h>
 #include <Protocol/VirtioDevice.h>
+#include <Guid/ConsoleOutDevice.h>
+#include <Guid/StandardErrorDevice.h>
 #include <Guid/EventGroup.h>
 #include <Guid/GlobalVariable.h>
 #include <Guid/RootBridgesConnectedEventGroup.h>
@@ -1166,6 +1168,69 @@ PlatformSelectLargestConsoleMode (
 }
 
 /**
+  The on-board display DXE depends on PCI enumeration. Its GOP can appear
+  after the first ConOut walk. At that point GraphicsConsole can provide
+  TextOut on the DC while ConSplitter still drives only the UART.
+
+  Register the real controller once it is available, then give ConPlatform
+  and ConSplitter another binding pass. Never add the virtual splitter GOP.
+**/
+STATIC
+VOID
+EFIAPI
+ConnectOnboardConsole (
+  IN EFI_HANDLE    Handle,
+  IN CONST CHAR16  *ReportText
+  )
+{
+  EFI_PCI_IO_PROTOCOL  *PciIo;
+  EFI_STATUS           Status;
+  UINTN                Segment;
+  UINTN                Bus;
+  UINTN                Device;
+  UINTN                Function;
+  VOID                 *Interface;
+
+  Status = gBS->HandleProtocol (Handle, &gEfiPciIoProtocolGuid, (VOID **)&PciIo);
+  if (EFI_ERROR (Status) || (DevicePathFromHandle (Handle) == NULL)) {
+    return;
+  }
+
+  Status = PciIo->GetLocation (PciIo, &Segment, &Bus, &Device, &Function);
+  if (EFI_ERROR (Status) || (Segment != 0) || (Bus != 0) ||
+      (Device != 6) || (Function != 0)) {
+    return;
+  }
+
+  AddOutput (Handle, ReportText);
+  Connect (Handle, ReportText);
+  Status = gBS->HandleProtocol (Handle, &gEfiSimpleTextOutProtocolGuid, &Interface);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "%a: no graphics text output: %r\n", __func__, Status));
+    return;
+  }
+
+  // ConPlatform may have checked the path before the console variables
+  // became available. If a marker is still missing, publish it just for
+  // this boot. Keep serial input, output and error reporting intact.
+  if (gBS->HandleProtocol (Handle, &gEfiConsoleOutDeviceGuid, &Interface) == EFI_UNSUPPORTED) {
+    Status = gBS->InstallMultipleProtocolInterfaces (
+                    &Handle, &gEfiConsoleOutDeviceGuid, NULL, NULL
+                    );
+    DEBUG ((DEBUG_INFO, "%a: onboard ConOut: %r\n", __func__, Status));
+  }
+
+  if (gBS->HandleProtocol (Handle, &gEfiStandardErrorDeviceGuid, &Interface) == EFI_UNSUPPORTED) {
+    Status = gBS->InstallMultipleProtocolInterfaces (
+                    &Handle, &gEfiStandardErrorDeviceGuid, NULL, NULL
+                    );
+    DEBUG ((DEBUG_INFO, "%a: onboard ErrOut: %r\n", __func__, Status));
+  }
+
+  Connect (Handle, ReportText);
+}
+
+/**
   Do the platform specific action after the console is ready
   Possible things that can be done in PlatformBootManagerAfterConsole:
   > Console post action:
@@ -1184,16 +1249,6 @@ PlatformBootManagerAfterConsole (
 {
   BOOLEAN        Uninstall;
   BOOLEAN        ShellEnabled;
-
-  //
-  // Make the BIOS UI use the whole screen before it is drawn.
-  //
-  PlatformSelectLargestConsoleMode ();
-
-  //
-  // Show the splash screen.
-  //
-  BootLogoEnableLogo ();
 
   //
   // Work around shim's terminally broken use of the EFI memory attributes
@@ -1219,6 +1274,12 @@ PlatformBootManagerAfterConsole (
   // Connect the purported boot devices.
   //
   EfiBootManagerConnectAll ();
+
+  // The display may have been dispatched during ConnectAll. Finish the
+  // console before selecting its text geometry and painting the splash.
+  FilterAndProcess (&gEfiGraphicsOutputProtocolGuid, NULL, ConnectOnboardConsole);
+  PlatformSelectLargestConsoleMode ();
+  BootLogoEnableLogo ();
 
   //
   // Enumerate all possible boot options, then filter and reorder them based on

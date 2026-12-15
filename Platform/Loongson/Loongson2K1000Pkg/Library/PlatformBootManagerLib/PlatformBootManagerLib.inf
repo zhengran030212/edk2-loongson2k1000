@@ -68,6 +68,8 @@
   gUefiOvmfPkgTokenSpaceGuid.PcdTerminalTypeGuidBuffer
 
 [Guids]
+  gEfiConsoleOutDeviceGuid
+  gEfiStandardErrorDeviceGuid
   gFdtHobGuid
   gFdtTableGuid
   gEfiEndOfDxeEventGroupGuid
@@ -77,6 +79,8 @@
   gUiAppFileGuid
 
 [Protocols]
+  gEfiSimpleTextOutProtocolGuid
+  gEfiPciIoProtocolGuid
   gEfiFirmwareVolume2ProtocolGuid
   gEfiGraphicsOutputProtocolGuid
   gEfiMemoryAttributeProtocolGuid
