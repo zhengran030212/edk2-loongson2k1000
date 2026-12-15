@@ -16,6 +16,7 @@
 #include <Library/IoLib.h>
 #include <Library/PcdLib.h>
 #include <Library/PciLib.h>
+#include <Library/Loongson2K1000.h>
 
 /**
   Convert PCI Lib address (PCI_LIB_ADDRESS encoding) to the Loongson
@@ -39,7 +40,10 @@ LoongsonPciConfigAddress (
 
   // The two 256 MiB apertures select type 0 (root) or type 1.
   // CFG[11:8] is above the bus field, separate from the function number.
-  return (UINTN)FixedPcdGet64 (PcdLoongsonPciConfigBaseAddress) |
+  // The physical ECAM base exceeds the positive canonical VA range
+  // on the LS2K1000LA. Use SEC's uncached DMW0 for CPU accesses and
+  // leave PCI resource descriptors and the platform PCD physical.
+  return (UINTN)LS_MMIO_UNCACHED (FixedPcdGet64 (PcdLoongsonPciConfigBaseAddress)) |
          ((Bus != 0) ? BIT28 : 0) | ((Register & 0xf00) << 16) |
          (Bus << 16) | (Device << 11) | (Function << 8) | (Register & 0xff);
 }

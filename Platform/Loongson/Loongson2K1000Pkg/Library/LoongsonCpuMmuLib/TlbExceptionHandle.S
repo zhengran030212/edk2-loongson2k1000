@@ -15,7 +15,11 @@ ASM_PFX(HandleTlbRefillStart):
 	 * early cores/models which retain PG on entry to the refill vector. */
 	csrrd	$t0, LOONGARCH_CSR_CRMD
 	bstrins.d $t0, $zero, 4, 3
-	ori	$t0, $t0, 8
+	/* SEC uses strongly ordered data for device I/O. After paging
+	 * starts, the PTEs can be dirty in the write-back data cache.
+	 * Read them with DATM=CC while the refill executes in DA mode. */
+	bstrins.d $t0, $zero, 8, 7
+	ori	$t0, $t0, 0x88
 	csrwr	$t0, LOONGARCH_CSR_CRMD
 	csrrd	$t0, LOONGARCH_CSR_CPUID
 	andi	$t0, $t0, 1
