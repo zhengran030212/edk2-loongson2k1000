@@ -234,6 +234,27 @@ STATIC VOID ReadMonitor (UINTN Base)
   }
 }
 
+// Some boards expose sink DDC directly, without an addressable TPI
+// interface. Both I2C controllers have been initialized by the probes.
+// Accept the data only after checking the digital EDID and checksum.
+STATIC VOID ReadDirectDdc (UINTN PhysicalBase)
+{
+  UINTN  Base = LS_MMIO_UNCACHED (PhysicalBase);
+  UINT8  Block[EDID_BLOCK_SIZE], Extension[EDID_BLOCK_SIZE];
+  BOOLEAN HaveExtension = FALSE;
+
+  if (!I2cReadBytes (Base, DDC_ADDRESS, 0, Block, sizeof (Block)) ||
+      !ValidEdidBase (Block)) {
+    return;
+  }
+
+  if (Block[126] != 0) {
+    gBS->Stall (30);
+    HaveExtension = I2cReadBytes (Base, DDC_ADDRESS, EDID_BLOCK_SIZE, Extension, sizeof (Extension));
+  }
+  GetMonitorModes (&mModes, Block, HaveExtension ? Extension : NULL);
+}
+
 STATIC BOOLEAN Sii9022aInit (UINTN PhysicalBase)
 {
   UINTN Base = LS_MMIO_UNCACHED (PhysicalBase);
@@ -607,6 +628,10 @@ LoongsonDisplayDxeEntryPoint (
   } else {
     DEBUG ((DEBUG_WARN, "%a: SII9022A unavailable on I2C0/I2C1, DC scanout only\n", __func__));
     LoongsonBootLogEvent (BOOTLOG_DXE_SII_MISSING, 0);
+    ReadDirectDdc (LS2K_I2C1_BASE);
+    if (mModes.Count == 0) {
+      ReadDirectDdc (LS2K_I2C0_BASE);
+    }
   }
   GetRecoveryMode (&Recovery);
   DEBUG ((DEBUG_INFO, "%a: EDID provides %u usable GOP mode(s)\n", __func__, mModes.Count));
