@@ -48,6 +48,13 @@ LoongsonPciConfigAddress (
   // leave PCI resource descriptors and the platform PCD physical.
   Base = (UINTN)LS_MMIO_UNCACHED (FixedPcdGet64 (PcdLoongsonPciConfigBaseAddress));
 
+  // SEC owns the APB bridge at 00:02.0. Generic BAR sizing and
+  // assignment would move the live UART, I2C and PMC out from under
+  // firmware. The OS receives the APB peripherals as platform devices.
+  if ((Bus == 0) && (Device == 2)) {
+    return 0;
+  }
+
   // The six integrated ports mirror their directly attached device at
   // all 32 slots. Only slot zero is real. Query the live secondary bus
   // numbers so switches further downstream retain all of their slots.
