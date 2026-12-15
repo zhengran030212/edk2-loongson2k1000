@@ -204,7 +204,7 @@ def exercise(args, number, chip_id):
             if supported
             else "sii9022a unavailable on i2c0/i2c1"
         ).encode()
-        dvo1 = int(not supported or number == 1)
+        dvo1 = int(not supported)  # Both SiI control paths use DVO0 on Education Pi.
         if (
             marker not in data.lower()
             or f"pixel outputs DVO0=1 DVO1={dvo1}".encode() not in data

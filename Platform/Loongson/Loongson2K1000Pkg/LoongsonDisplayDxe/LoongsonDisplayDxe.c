@@ -51,6 +51,9 @@
 
 /* buffer/pipe register offsets within one DVO block */
 #define OF_BUF_CONFIG           0x000
+#define DC_CRTC_ANCHORED        BIT24
+#define DC_XRGB8888             (BIT20 | 4u)
+#define DC_XRGB8888_ENABLE      (DC_XRGB8888 | BIT8)
 #define OF_BUF_ADDR             0x020
 #define OF_BUF_STRIDE           0x040
 #define OF_DITHER_CONFIG        0x120
@@ -339,7 +342,7 @@ STATIC VOID ConfigPipe (UINTN Pipe, EFI_PHYSICAL_ADDRESS FbPhys, CONST DISPLAY_T
 
   MmioWrite32 (Base + OF_BUF_STRIDE, Stride (T));
   /* Start 32bpp scanout after both buffer addresses, stride and timings are valid. */
-  MmioWrite32 (Base + OF_BUF_CONFIG, 0x00100104);
+  MmioWrite32 (Base + OF_BUF_CONFIG, DC_XRGB8888_ENABLE);
 }
 
 STATIC BOOLEAN SiiSetVideo (CONST DISPLAY_MODE *Mode)
@@ -374,9 +377,12 @@ STATIC EFI_STATUS ApplyMode (CONST DISPLAY_MODE *Mode)
 
   StopScanout ();
   Dvo0 = ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK0_CTRL0), Mode->Loop, Mode->Ref, Mode->Post);
-  Dvo1 = (mEncoderBase != LS_MMIO_UNCACHED (LS2K_I2C0_BASE)) &&
+  // The tested Education Pi LA routes pixels through DVO0 even when
+  // TPI is on I2C1. Do not start an unused second reader on that board.
+  // Keep the dual-output fallback for unknown, encoder-less designs.
+  Dvo1 = (mEncoderBase == 0) &&
          ConfigPixPll (LS_MMIO_UNCACHED (LS2K_PIXCLK1_CTRL0), Mode->Loop, Mode->Ref, Mode->Post);
-  if ((!Dvo0 && !Dvo1) || ((mEncoderBase == LS_MMIO_UNCACHED (LS2K_I2C1_BASE)) && !Dvo1)) {
+  if (!Dvo0 && !Dvo1) {
     return EFI_TIMEOUT;
   }
   if (Dvo0) {
@@ -388,6 +394,24 @@ STATIC EFI_STATUS ApplyMode (CONST DISPLAY_MODE *Mode)
   DEBUG ((DEBUG_INFO, "%a: pixel outputs DVO0=%u DVO1=%u\n", __func__, Dvo0, Dvo1));
   if ((mEncoderBase != 0) && !mEncoderUnresponsive && !SiiSetVideo (Mode)) {
     return EFI_DEVICE_ERROR;
+  }
+
+  if (Dvo0 && (mEncoderBase != 0)) {
+    UINTN Config = mDcBase + DC_DVO0_OFF + OF_BUF_CONFIG;
+    // Scan position advances even if the fetch engine has stalled.
+    // Check after a frame and retry only the affected CRTC once.
+    gBS->Stall (20000);
+    if ((MmioRead32 (Config) & DC_CRTC_ANCHORED) != 0) {
+      DEBUG ((DEBUG_WARN, "%a: restarting stalled DVO0 scanout\n", __func__));
+      MmioWrite32 (Config, 0);
+      gBS->Stall (2);
+      MmioWrite32 (Config, DC_XRGB8888);
+      MmioWrite32 (Config, DC_XRGB8888_ENABLE);
+      gBS->Stall (20000);
+      if ((MmioRead32 (Config) & DC_CRTC_ANCHORED) != 0) {
+        return EFI_TIMEOUT;
+      }
+    }
   }
   return EFI_SUCCESS;
 }
