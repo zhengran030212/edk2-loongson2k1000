@@ -281,11 +281,11 @@ void LaFinish (LA_VIEW *v) {
   rect(v,0,994,1920,86,0x0f1520);
   rect(v,0,994,1920,1,Edge);
   key(v,72,37,NULL,KeyLeft);key(v,115,37,NULL,KeyRight);
-  text(v,168,1034,20,Muted,v->Zh?L"切换分类":L"Switch tab",0,0);
+  text(v,168,1034,20,Muted,(v->Focus && !v->Page)?(v->Zh?L"横向移动":L"Move"):(v->Zh?L"切换分类":L"Switch tab"),0,0);
   key(v,316,37,NULL,KeyUp);key(v,359,37,NULL,KeyDown);
-  text(v,412,1034,20,Muted,v->Zh?L"移动选择":L"Navigate",0,0);
+  text(v,412,1034,20,Muted,(!v->Focus && v->Tab==1)?(v->Zh?L"切换页面":L"Subpage"):(v->Zh?L"移动选择":L"Navigate"),0,0);
   key(v,560,78,L"Enter",0);
-  text(v,653,1034,20,Muted,v->Zh?L"确认":L"Select",0,0);
+  text(v,653,1034,20,Muted,v->Zh?(v->Focus?L"确认":L"进入"):L"Select",0,0);
   key(v,766,56,L"Esc",0);
   text(v,837,1034,20,Muted,v->Focus?(v->Zh?L"返回":L"Back"):(v->Zh?L"继续启动":L"Continue"),0,0);
   right(v,1848,1034,17,Steel,L"LOONGSON   /   EDUCATION PI LA",2);
@@ -391,7 +391,7 @@ void LaRow(LA_VIEW *v, LA_BOX b, const CHAR16 *title,const CHAR16 *sub,const CHA
     roundPx(v,b,sy(v,10),0x422535,0x35202d);
     rect(v,x+2,y-15,4,30,Red);
   }else rectPx(v,(LA_BOX){b.X,b.Y+b.H-1,b.W,1},Edge);
-  text(v,x+24,y-(sub?14:0),sub?23:20,White,title,0,w-statew-90);
+  text(v,x+24,y-(sub?14:0),23,White,title,0,w-statew-90);
   if(sub)text(v,x+24,y+17,17,Muted,sub,0,w-statew-90);
   text(v,x+w-statew-24,y,20,chosen?Soft:Muted,state,0,statew);
 }
@@ -400,4 +400,65 @@ void LaPaint(LA_VIEW *v){
   rect(v,0,0,1920,1080,Ink);
   header(v);
   if(v->Page==0)home(v);else detail(v);
+}
+
+/* Coordinates are in design pixels. Hit testing uses these same rectangles. */
+LA_BOX LaExitItem(int i) {
+  return (LA_BOX){416,218+166*i,1432,146};
+}
+LA_BOX LaSecurityItem(void) { return (LA_BOX){416,836,1432,126}; }
+
+void LaExitPage(LA_VIEW *v,int selected,const CHAR16 *const *items,const CHAR16 *language) {
+  static const CHAR16 *zh[]={L"离开设置界面，按当前启动顺序继续",L"进入 UEFI 的启动管理和维护菜单",
+    L"重新启动教育派并重新初始化硬件",L"选择 UEFI 设置界面的显示语言"};
+  static const CHAR16 *en[]={L"Leave setup and continue in the current boot order",L"Open the UEFI boot and maintenance menu",
+    L"Restart the Education Pi and initialize hardware",L"Choose the language for UEFI setup"};
+  static const int icons[]={Leave,Folder,Power,Globe};
+  for(int i=0;i<4;++i) {
+    LA_BOX b=LaExitItem(i);
+    int y=b.Y+b.H/2,sel=v->Focus&&selected==i;
+    box(v,b,16,sel?Red:Edge,sel?0x3c2533:0x192332,sel?0x281d29:Panel,sel?3:1);
+    box(v,(LA_BOX){b.X+34,y-38,76,76},16,0,sel?0xe3293d:0x263246,sel?0xc92234:0x202b3c,0);
+    symbol(v,icons[i],b.X+72,y,39,sel?White:0xd6dfec);
+    text(v,b.X+142,y-19,27,White,items[i],0,920);
+    text(v,b.X+142,y+25,20,Muted,v->Zh?zh[i]:en[i],0,920);
+    if(i==3)right(v,1748,y,23,sel?White:Muted,language,0);
+    symbol(v,i==3?KeyDown:Chevron,1791,y,27,sel?Soft:Steel);
+  }
+  text(v,418,933,20,Steel,v->Focus?(v->Zh?L"按 Enter 执行所选操作":L"Press Enter to use the selected action."):(v->Zh?L"按 Enter 进入操作列表":L"Press Enter to select an action."),0,1370);
+}
+
+static int unknown(const CHAR16 *s) {
+  return !s||!*s||(s[0]=='N'&&s[1]=='/'&&s[2]=='A'&&!s[3]);
+}
+void LaSecurityPage(LA_VIEW *v,const CHAR16 *const *state,const CHAR16 *entry) {
+  static const CHAR16 *z[]={L"安全启动",L"设置模式",L"平台密钥",L"密钥交换密钥",L"允许签名库",L"禁止签名库",L"可信计算接口",L"TrEE 协议"};
+  static const CHAR16 *e[]={L"Secure Boot",L"Setup Mode",L"Platform Key",L"Key Exchange Key",L"Allowed signatures",L"Revoked signatures",L"Trusted computing",L"TrEE protocol"};
+  static const CHAR16 *codes[]={L"SecureBoot",L"SetupMode",L"PK",L"KEK",L"db",L"dbx",L"TCG2",L"TrEE"};
+  static const int order[]={0,1,6,7,2,3,4,5};
+  for(int col=0;col<2;++col){
+    int x=416+col*726;
+    box(v,(LA_BOX){x,218,706,592},18,Edge,0x192332,Panel,1);
+    symbol(v,col?Folder:Chip,x+49,269,34,Soft);
+    text(v,x+83,269,27,White,col?(v->Zh?L"密钥与签名":L"Keys and signatures"):(v->Zh?L"启动与可信计算":L"Boot and trust"),0,582);
+    for(int j=0;j<4;++j){
+      int y=377+120*j,i=order[col*4+j],na=unknown(state[i]);
+      rect(v,x+34,y-60,638,1,Edge);
+      text(v,x+35,y-17,23,White,v->Zh?z[i]:e[i],0,385);
+      text(v,x+35,y+22,17,Steel,codes[i],1,380);
+      right(v,x+668,y,20,na?Muted:White,na?(v->Zh?L"未报告":L"Not reported"):state[i],0);
+    }
+  }
+  LA_BOX b=LaSecurityItem();
+  box(v,b,16,v->Focus?Red:Edge,v->Focus?0x3b2430:0x1c2636,v->Focus?0x2c1d29:Panel,v->Focus?3:1);
+  symbol(v,Adjust,471,899,35,v->Focus?Soft:Muted);
+  text(v,517,878,23,White,v->Zh?L"安全启动设置":L"Secure Boot configuration",0,810);
+  text(v,517,919,20,Muted,v->Zh?L"“未报告”表示固件没有提供该项状态":L"Not reported means the firmware supplied no status for that item.",0,925);
+  right(v,1808,899,23,v->Focus?Soft:Muted,entry,0);
+}
+
+void LaListHeading(LA_VIEW *v,const CHAR16 *primary,const CHAR16 *other) {
+  text(v,457,265,23,White,primary,0,655);
+  right(v,1809,265,20,Muted,other,0);
+  rect(v,440,309,1384,1,Edge);
 }

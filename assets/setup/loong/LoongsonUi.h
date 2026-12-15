@@ -35,4 +35,9 @@ void LaFinish (LA_VIEW *V);
 void LaRow (LA_VIEW *V, LA_BOX Row, const CHAR16 *Title, const CHAR16 *Detail, const CHAR16 *State, int Chosen);
 void LaPanel (LA_VIEW *V, LA_BOX PhysicalBox);
 void LaLiveTime (LA_VIEW *V);
+LA_BOX LaExitItem (int Index);
+LA_BOX LaSecurityItem (void);
+void LaExitPage (LA_VIEW *V, int Selected, const CHAR16 *const *Items, const CHAR16 *Language);
+void LaSecurityPage (LA_VIEW *V, const CHAR16 *const *State, const CHAR16 *Entry);
+void LaListHeading (LA_VIEW *V, const CHAR16 *Primary, const CHAR16 *Other);
 #endif

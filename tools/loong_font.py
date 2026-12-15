@@ -10,7 +10,7 @@ def generate(out, regular, bold, index):
     words = (out / 'LoongsonUi.c').read_text() + (out / 'LoongsonGlue.c').read_text()
     ascii_set = ''.join(chr(i) for i in range(32,127)) + '°×·–…℃'
     labels = ''.join(re.findall(r'L"([^"\n]*)"',words))
-    small = set(ascii_set + labels)
+    small = set(ascii_set + labels + '继续启动打开原生启动工具重启系统语言')
     extras = set()
     for cfile in sorted(out.glob('ModernSetup*.c')):
         extras.update(re.findall(r'[\u3000-\u9fff]',cfile.read_text()))

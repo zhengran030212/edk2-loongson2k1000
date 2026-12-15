@@ -124,3 +124,16 @@ LaRefresh (MODERN_UI_RENDER_CONTEXT *Ui)
   }
   ModernUiEndRegion(Clock);
 }
+
+LA_VIEW *
+LaCurrentView (VOID)
+{
+  return &mView;
+}
+
+UINTN
+LaLanguageTop (MODERN_UI_RENDER_CONTEXT *Ui)
+{
+  MODERN_UI_RECT Last = LaPhysical (Ui, LaExitItem (3));
+  return Last.Y + Last.Height - 14 - MODERN_SETUP_LANGUAGE_OPTION_COUNT * 34;
+}

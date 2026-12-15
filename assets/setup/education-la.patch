@@ -60,6 +60,15 @@
          if (Focus == SetupFocusNav) {
            Page = ModernSetupMoveTopNavPage (Page, TRUE);
            mModernSetupLanguageDropdownOpen = FALSE;
+@@ -707,7 +739,7 @@
+             Redraw = TRUE;
+           } else if (ExitSelection == 2) {
+             if ((mModernSetupPreferences.ConfirmReset != 0) && !ResetConfirmationPending) {
+-              UnicodeSPrint (StatusMessage, sizeof (StatusMessage), L"Press Enter again to reset system.");
++              UnicodeSPrint (StatusMessage, sizeof (StatusMessage), ModernSetupCatalogUi (L"Press Enter again to reset system.", L"再次按回车将立即重启"));
+               ResetConfirmationPending = TRUE;
+               Redraw = TRUE;
+               break;
 --- a/Application/ModernSetupApp/ModernSetupApp.inf
 +++ b/Application/ModernSetupApp/ModernSetupApp.inf
 @@ -17,6 +17,9 @@
@@ -91,17 +100,57 @@
    if (!ModernSetupGetDashboardQuickGrid (Ui, mModernSetupPreferences.DashboardDensity, &Grid) ||
        !Grid.Visible || (Grid.CardsPerRow == 0))
    {
-@@ -404,6 +414,10 @@
-   if (AllowPreviewPane) {
-     Layout->RowHeight = Compact ? 34 : 38;
-     Layout->RowStride = Layout->RowHeight + 4;
+@@ -218,7 +228,7 @@
+   //
+   if (mModernSetupLanguageDropdownOpen) {
+     DropdownX = RowX + RowWidth - MODERN_SETUP_EXIT_VALUE_WIDTH - 12;
+-    DropdownY = ModernSetupLanguageMenuY (Panel);
++    DropdownY = LaIsActive (Ui) ? LaLanguageTop (Ui) : ModernSetupLanguageMenuY (Panel);
+     for (Option = 0; Option < MODERN_SETUP_LANGUAGE_OPTION_COUNT; Option++) {
+       OptionTop = DropdownY + 7 + Option * 34;
+       if ((X >= (DropdownX + 6)) && (X < (DropdownX + MODERN_SETUP_EXIT_VALUE_WIDTH - 6)) &&
+@@ -229,6 +239,17 @@
+         return TRUE;
+       }
+     }
 +  }
-+  if (LaIsActive (Ui) && (Ui->Height >= 860)) {
-+    Layout->RowHeight = AllowPreviewPane ? (Compact ? 48 : 58) : (Compact ? 66 : 76);
-+    Layout->RowStride = Layout->RowHeight + (Compact ? 6 : 10);
++
++  if (LaIsActive (Ui)) {
++    for (Index = 0; Index < MODERN_SETUP_EXIT_ROW_COUNT; Index++) {
++      if (LaInside (Ui, LaExitItem ((int)Index), X, Y)) {
++        *Row = Index;
++        *DropdownOption = (UINTN)-1;
++        return TRUE;
++      }
++    }
++    return FALSE;
+   }
+ 
+   if ((X < RowX) || (X >= (RowX + RowWidth))) {
+@@ -407,6 +428,13 @@
    }
    Layout->HorizontalPad = Compact ? 14 : 20;
    TitleArea             = SETUP_LIST_TITLE_HEIGHT;
++
++  if (LaIsActive (Ui)) {
++    TitleArea = (Ui->Height * 101 + 540) / 1080;
++    Layout->RowHeight = (Ui->Height * (AllowPreviewPane ? (Compact ? 48 : 58) : (Compact ? 84 : 106)) + 540) / 1080;
++    Layout->RowStride = Layout->RowHeight + (Ui->Height * (Compact ? 6 : 10) + 540) / 1080;
++    Layout->HorizontalPad = (Ui->Width * 24 + 960) / 1920;
++  }
+ 
+   if (Layout->Panel.Width < 600) {
+     Layout->HorizontalPad = MAX (6, Layout->HorizontalPad / 2);
+@@ -925,6 +953,9 @@
+ {
+   MODERN_UI_RECT  Panel;
+ 
++  if (LaIsActive (Ui)) {
++    return LaPhysical (Ui, LaSecurityItem ());
++  }
+   Panel = ModernSetupContentRect (Ui);
+   if ((Panel.Width < 56) || (Panel.Height < 284)) {
+     return (MODERN_UI_RECT){ 0, 0, 0, 0 };
 --- a/Application/ModernSetupApp/ModernSetupAppChrome.c
 +++ b/Application/ModernSetupApp/ModernSetupAppChrome.c
 @@ -633,6 +633,10 @@
@@ -169,7 +218,7 @@
    if (ModernSetupSecondaryNavCanFit (Ui) && (Width > (MODERN_SETUP_SECONDARY_NAV_WIDTH + MODERN_SETUP_SECONDARY_NAV_GAP + 320))) {
 --- a/Application/ModernSetupApp/ModernSetupAppInternal.h
 +++ b/Application/ModernSetupApp/ModernSetupAppInternal.h
-@@ -827,4 +827,14 @@
+@@ -827,4 +827,17 @@
    VOID
    );
  
@@ -183,37 +232,105 @@
 +BOOLEAN LaInside (MODERN_UI_RENDER_CONTEXT *Ui, LA_BOX Design, UINTN X, UINTN Y);
 +VOID LaRefresh (MODERN_UI_RENDER_CONTEXT *Ui);
 +
++LA_VIEW *LaCurrentView (VOID);
++UINTN LaLanguageTop (MODERN_UI_RENDER_CONTEXT *Ui);
++
  #endif
 --- a/Application/ModernSetupApp/ModernSetupAppPages.c
 +++ b/Application/ModernSetupApp/ModernSetupAppPages.c
-@@ -303,6 +303,11 @@
+@@ -302,6 +302,11 @@
+   UINTN StateY = Top + (Layout->RowHeight - 18) / 2;
    MODERN_UI_RECT Row = { Layout->RowX, Top, Layout->RowWidth, Layout->RowHeight };
    EFI_GRAPHICS_OUTPUT_BLT_PIXEL Background = Selected ? Theme->SelectedBand : Theme->Surface;
- 
++
 +  if (LaIsActive (Ui)) {
 +    LaAppRow (Row, Title, Detail, State, Selected);
 +    return;
 +  }
-+
+ 
    ModernUiFillRect (Ui, Row, Background);
    if (Selected) {
-     ModernUiFillRect (Ui, (MODERN_UI_RECT){ Row.X, Top, 4, Row.Height }, Theme->AccentYellow);
-@@ -354,8 +359,12 @@
+@@ -354,14 +359,25 @@
      return;
    }
  
 -  ModernUiDrawPanel (Ui, Layout.Panel, Theme);
 -  ModernUiDrawFocusFrame (Ui, Layout.Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
+-  ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 11, Layout.RowWidth,
+-    ModernSetupCatalogUi (L"Enter to boot    N to set BootNext    C to clear", L"回车启动    N 设为下次启动    C 清除"),
+-    Theme->Text, Theme->Surface);
+-  ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 35, Layout.RowWidth,
+-    ModernSetupCatalogUi (L"+ / - to reorder    Boot Maintenance for files and options", L"+ / - 调整顺序    进入启动维护可添加启动项或从文件启动"),
+-    Theme->MutedText, Theme->Surface);
 +  if (LaIsActive (Ui)) {
 +    LaAppPanel (Layout.Panel);
 +  } else {
 +    ModernUiDrawPanel (Ui, Layout.Panel, Theme);
 +    ModernUiDrawFocusFrame (Ui, Layout.Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
 +  }
-   ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 11, Layout.RowWidth,
-     ModernSetupCatalogUi (L"Enter to boot    N to set BootNext    C to clear", L"回车启动    N 设为下次启动    C 清除"),
-     Theme->Text, Theme->Surface);
-@@ -831,8 +840,12 @@
++  if (LaIsActive (Ui)) {
++    LaListHeading (LaCurrentView (),
++      ModernSetupCatalogUi (L"Enter  Boot     + / -  Reorder", L"回车启动      + / -  调整顺序"),
++      ModernSetupCatalogUi (L"N  Set next boot      C  Clear", L"N  设为下次启动      C  清除"));
++  } else {
++    ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 11, Layout.RowWidth,
++      ModernSetupCatalogUi (L"Enter to boot    N to set BootNext    C to clear", L"回车启动    N 设为下次启动    C 清除"),
++      Theme->Text, Theme->Surface);
++    ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 35, Layout.RowWidth,
++      ModernSetupCatalogUi (L"+ / - to reorder    Boot Maintenance for files and options", L"+ / - 调整顺序    进入启动维护可添加启动项或从文件启动"),
++      Theme->MutedText, Theme->Surface);
++  }
++
+   BootNext = 0;
+   BootNextPresent = FALSE;
+   Status          = ModernUiBootDataGetBootNext (&BootNext, &BootNextPresent);
+@@ -408,7 +424,21 @@
+       IsDefaultBootCandidate ? L"" : ModernSetupCatalogUi (L"/Next", L" / 手动"),
+       (BootNextPresent && (BootNext == BootOptions[Index].OptionNumber)) ? ModernSetupCatalogUi (L"/BootNext", L" / 下次启动") : L""
+       );
+-    DrawEntry (Ui, Theme, &Layout, Index, IsSelected, Line, BootOptions[Index].FilePathSummary, Value);
++    CONST CHAR16 *Detail = BootOptions[Index].FilePathSummary;
++    if (LaIsActive (Ui) && (StrnCmp (Detail, L"Fv(", 3) == 0)) {
++      CONST CHAR16 *Name = BootOptions[Index].Description;
++      if (StrCmp (Name, L"BootManagerMenuApp") == 0) {
++        Name = ModernSetupCatalogUi (L"UEFI boot manager", L"UEFI 启动管理器");
++      } else if (StrCmp (Name, L"EFI Internal Shell") == 0) {
++        Name = ModernSetupCatalogUi (L"EFI Internal Shell", L"内置 UEFI 命令行");
++      }
++      UnicodeSPrint (Line, sizeof (Line), L"%02u    %s    /    Boot%04x",
++        Index + 1, Name, BootOptions[Index].OptionNumber);
++      if (!IsSelected) {
++        Detail = BootOptions[Index].Description;
++      }
++    }
++    DrawEntry (Ui, Theme, &Layout, Index, IsSelected, Line, Detail, Value);
+   }
+   if (BootOptionCount == 0) {
+     ModernUiDrawTextFit (Ui, Layout.RowX, Layout.FirstRowY + Layout.RowStride,
+@@ -663,6 +693,13 @@
+     return;
+   }
+ 
++  MODERN_UI_THEME PreviewTheme;
++  if (LaIsActive (Ui)) {
++    PreviewTheme = *Theme;
++    PreviewTheme.AccentOrange = (EFI_GRAPHICS_OUTPUT_BLT_PIXEL){0x53,0x48,0xff,0};
++    PreviewTheme.AccentYellow = (EFI_GRAPHICS_OUTPUT_BLT_PIXEL){0x79,0x76,0xff,0};
++    Theme = &PreviewTheme;
++  }
+   Background = ModernUiBlendColor (Theme->Surface, Theme->BackgroundBlack, 30);
+   DrawProviderSummarySection (Ui, Theme, Rect, ModernSetupCatalogUi (L"Native setup preview", L"设置预览"), TRUE);
+   ModernUiDrawTextFit (
+@@ -787,7 +824,7 @@
+     UINTN ValueWidth = MIN (ModernUiMeasureText (Value), (Rect.Width - 36) * 2 / 5);
+     ModernUiDrawTextFit (Ui, Rect.X + 18, RowY, Rect.Width - 48 - ValueWidth, Prompt, Theme->MutedText, Background);
+     ModernUiDrawTextFit (Ui, Rect.X + Rect.Width - 18 - ValueWidth, RowY, ValueWidth, Value, Theme->Text, Background);
+-    RowY += 26;
++    RowY += (LaIsActive (Ui) && (Rect.Height >= 600) && (VisibleItems <= 6)) ? 43 : 26;
+     ShownItems++;
+   }
+ 
+@@ -831,8 +868,12 @@
    if (!ModernSetupGetPageListLayout (Ui, mModernSetupPreferences.DashboardDensity, MAX_DEVICE_ROWS, TRUE, &Layout)) {
      return;
    }
@@ -228,7 +345,111 @@
    Entries = NULL;
    Status = ModernSetupGetCachedDeviceEntries (&Entries, &EntryCount);
    if (EFI_ERROR (Status) || (EntryCount == 0)) {
-@@ -2261,17 +2274,21 @@
+@@ -852,15 +893,26 @@
+   UnicodeSPrint (Summary, sizeof (Summary),
+     ModernSetupCatalogUi (L"Entries %u-%u / %u    %u forms", L"第 %u-%u 项，共 %u 项    %u 个设置表单"),
+     Layout.FirstIndex + 1, Layout.FirstIndex + Layout.MaxVisibleRows, EntryCount, HiiCount);
+-  ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 11, Layout.Panel.Width - 2 * Layout.HorizontalPad,
+-                       Summary, Theme->Text, Theme->Surface);
+-  ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 35, Layout.Panel.Width - 2 * Layout.HorizontalPad,
+-    ModernSetupCatalogUi (L"Enter opens a form. Device information is read-only.", L"回车打开设置表单，设备信息仅供查看。"),
+-    Theme->MutedText, Theme->Surface);
++  if (LaIsActive (Ui)) {
++    LaListHeading (LaCurrentView (), Summary,
++      ModernSetupCatalogUi (L"Enter opens a form. Device information is read-only.", L"回车打开表单，其他设备仅供查看"));
++  } else {
++    ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 11, Layout.Panel.Width - 2 * Layout.HorizontalPad,
++                         Summary, Theme->Text, Theme->Surface);
++    ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 35, Layout.Panel.Width - 2 * Layout.HorizontalPad,
++      ModernSetupCatalogUi (L"Enter opens a form. Device information is read-only.", L"回车打开设置表单，设备信息仅供查看。"),
++      Theme->MutedText, Theme->Surface);
++
++  }
+ 
+   // Preserve snapshot order for pointer selection, keyboard navigation and launch.
+   for (Index = Layout.FirstIndex; Index < Layout.FirstIndex + Layout.MaxVisibleRows; Index++) {
+-    UnicodeSPrint (Line, sizeof (Line), L"%02u  %s", Index + 1, Entries[Index].Title);
++    if (!Entries[Index].HasForm && LaIsActive (Ui) && LaCurrentView ()->Zh &&
++        (StrnCmp (Entries[Index].Title, L"Device handle ", 14) == 0)) {
++      UnicodeSPrint (Line, sizeof (Line), L"%02u    设备句柄 %s", Index + 1, Entries[Index].Title + 14);
++    } else {
++      UnicodeSPrint (Line, sizeof (Line), L"%02u  %s", Index + 1, Entries[Index].Title);
++    }
+     DrawEntry (Ui, Theme, &Layout, Index, (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected)),
+       Line, NULL, Entries[Index].HasForm ? ModernSetupCatalogUi (L"Setup >", L"设置 >") :
+                                           ModernSetupCatalogUi (L"Device", L"设备"));
+@@ -912,6 +964,13 @@
+   DbxText  = SecurityStateText (Summary->ForbiddenSignatureDb);
+   Tcg2Text = SecurityStateText (Summary->Tcg2Protocol);
+   TreeText = SecurityStateText (Summary->TreeProtocol);
++  if (LaIsActive (Ui)) {
++    CONST CHAR16 *SecurityValues[] = {
++      SecureBootText, SetupModeText, PkText, KekText, DbText, DbxText, Tcg2Text, TreeText
++    };
++    LaSecurityPage (LaCurrentView (), SecurityValues, ModernSetupSecureBootEntryText ());
++    return;
++  }
+   Panel = ModernSetupContentRect (Ui);
+   ModernUiDrawPanel (Ui, Panel, Theme);
+   if ((Panel.Width > 4) && (Panel.Height > 4)) {
+@@ -2190,24 +2249,29 @@
+   RowX = Panel.X + 26;
+   RowWidth = Panel.Width - 52;
+   ValueWidth = MODERN_SETUP_EXIT_VALUE_WIDTH;
+-  ModernUiDrawPanel (Ui, Panel, Theme);
+-  if ((Panel.Width > 4) && (Panel.Height > 4)) {
+-    ModernSetupDrawHomeSurface (Ui,
+-      (MODERN_UI_RECT){ Panel.X + 2, Panel.Y + 2, Panel.Width - 4, Panel.Height - 4 },
+-      Theme->Surface, 205);
+-  }
+-  ModernUiDrawFocusFrame (Ui, Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
+-  ModernUiDrawTextFit (Ui, Panel.X + 20, Panel.Y + 12, Panel.Width - 40, ModernUiGetString (ModernUiStringExitInstruction), Theme->MutedText, Theme->Surface);
+-
+-  for (Index = 0; Index < ARRAY_SIZE (Items); Index++) {
+-    Y = Panel.Y + MODERN_SETUP_EXIT_ROW_TOP + Index * MODERN_SETUP_EXIT_ROW_STRIDE;
+-    IsSelected = (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected));
+-    RowModel.Rect      = (MODERN_UI_RECT){ RowX, Y - 10, RowWidth, 40 };
+-    RowModel.Prompt    = Items[Index];
+-    RowModel.Value     = (Index == 3) ? LanguageName : NULL;
+-    RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowAction;
+-    RowModel.ValueType = (Index == 3) ? ModernUiValueOneOf : ModernUiValueNone;
+-    ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
++  if (LaIsActive (Ui)) {
++    LaExitPage (LaCurrentView (), (int)Selected, Items, LanguageName);
++  } else {
++    ModernUiDrawPanel (Ui, Panel, Theme);
++    if ((Panel.Width > 4) && (Panel.Height > 4)) {
++      ModernSetupDrawHomeSurface (Ui,
++        (MODERN_UI_RECT){ Panel.X + 2, Panel.Y + 2, Panel.Width - 4, Panel.Height - 4 },
++        Theme->Surface, 205);
++    }
++    ModernUiDrawFocusFrame (Ui, Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
++    ModernUiDrawTextFit (Ui, Panel.X + 20, Panel.Y + 12, Panel.Width - 40, ModernUiGetString (ModernUiStringExitInstruction), Theme->MutedText, Theme->Surface);
++
++    for (Index = 0; Index < ARRAY_SIZE (Items); Index++) {
++      Y = Panel.Y + MODERN_SETUP_EXIT_ROW_TOP + Index * MODERN_SETUP_EXIT_ROW_STRIDE;
++      IsSelected = (BOOLEAN)((Focus == SetupFocusContent) && (Index == Selected));
++      RowModel.Rect      = (MODERN_UI_RECT){ RowX, Y - 10, RowWidth, 40 };
++      RowModel.Prompt    = Items[Index];
++      RowModel.Value     = (Index == 3) ? LanguageName : NULL;
++      RowModel.Role      = IsSelected ? ModernUiRowSelected : ModernUiRowAction;
++      RowModel.ValueType = (Index == 3) ? ModernUiValueOneOf : ModernUiValueNone;
++      ModernUiEngineDrawRows (Ui, &RowModel, 1, Theme);
++    }
++
+   }
+ 
+   if (mModernSetupLanguageDropdownOpen) {
+@@ -2216,7 +2280,7 @@
+     UINTN  Option;
+ 
+     DropdownX = RowX + RowWidth - ValueWidth - 12;
+-    DropdownY = ModernSetupLanguageMenuY (Panel);
++    DropdownY = LaIsActive (Ui) ? LaLanguageTop (Ui) : ModernSetupLanguageMenuY (Panel);
+     PopupModel.Rect  = (MODERN_UI_RECT){ DropdownX, DropdownY, ValueWidth, 14 + MODERN_SETUP_LANGUAGE_OPTION_COUNT * 34 };
+     PopupModel.Title = NULL;
+     ModernUiEngineDrawPopup (Ui, &PopupModel, Theme);
+@@ -2261,17 +2325,21 @@
    IN CONST CHAR16              *StatusMessage
    )
  {
@@ -258,7 +479,7 @@
        break;
      case PageCatalog:
        ModernSetupDrawCatalog (Ui, Theme, Focus);
-@@ -2319,7 +2336,8 @@
+@@ -2319,7 +2387,8 @@
        break;
    }
  
