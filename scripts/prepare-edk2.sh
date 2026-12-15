@@ -29,4 +29,5 @@ python3 "$port/tools/merge_asm_includes.py" "$port/$pkg/$ddr" > "$edk/$pkg/$ddr"
 dts="$edk/$pkg/Dts"
 cpp -nostdinc -undef -D__DTS__ -x assembler-with-cpp -I "$dts/include" "$dts/ls2k1000-la.dts" |
   dtc -q -I dts -O dtb -o "$dts/ls2k1000-la.dtb" -
+python3 "$port/tools/prepare_loongarch_alignment.py" "$edk"
 python3 "$port/tools/patch_qemu_target.py" "$edk"

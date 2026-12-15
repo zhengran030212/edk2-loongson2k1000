@@ -147,6 +147,13 @@ ASM_PFX(_ModuleEntryPoint):
 	move	$a0, $s0
 	bl	CopyMem
 
+	/* The vector contains a zero placeholder until its runtime address
+	 * is patched. Publish the complete copy before changing EENTRY. */
+	move	$a0, $s0
+	bl	PatchAbsAddressInException
+	dbar	0
+	ibar	0
+
 	/* Configure BSP reset ebase */
 	move	$a0, $s0
 	bl	SetExceptionBaseAddress

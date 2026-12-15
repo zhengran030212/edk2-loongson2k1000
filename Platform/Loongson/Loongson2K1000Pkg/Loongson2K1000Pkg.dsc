@@ -42,7 +42,9 @@
   #
   # Disable deprecated APIs.
   #
-  GCC:*_*_*_CC_FLAGS = -D DISABLE_NEW_DEPRECATED_INTERFACES -DLOONGSON_KEEP_GOP_MODE
+  # CPUCFG.1.UAL=0 on the education board. This also covers packed PEI records.
+  GCC:*_*_*_CC_FLAGS = -D DISABLE_NEW_DEPRECATED_INTERFACES -DLOONGSON_KEEP_GOP_MODE -mstrict-align
+  GCC:*_*_*_DLINK_FLAGS = -mstrict-align
 
   #
   # Education Pi cold-start trace: four byte lanes, MC[0x1f2]=5, tRFC=0x4a.
