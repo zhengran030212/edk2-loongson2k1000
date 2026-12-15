@@ -54,16 +54,16 @@ ASM_PFX(_ModuleEntryPoint):
 	bl	GetApicId
 	bnez	$a0, SlaveMain
 
-	/* PMON selects mapped mode only after the PC is in a DMW. Using
-	 * the address of a label also keeps this jump independent of padding. */
+	/* Retain the high PC alias used by the pre-memory assembly. */
 	la.pcrel $t0, .Lmapped
 	li.d	$t1, DMW_CC
 	or	$t0, $t0, $t1
 	jirl	$zero, $t0, 0
 .Lmapped:
-	/* The real board has no page tables in SEC.  The field-tested v7
-	 * booted with DA=1 here; enabling PG alone traps on the next fetch. */
-	li.w	$t0, 0xb8		/* DA=1, PG=1: SEC has no page tables yet */
+	/* Direct addressing, cached instruction fetch and strongly ordered
+	 * data. DA=PG=1 made CPU0 poll a cached copy of PLL_SYS_0 while
+	 * the physical PLL was untouched on the Education Pi. */
+	li.w	$t0, 0x28
 	csrwr	$t0, CSR_CRMD
 	li.w	$t0, (1 << 16)
 	csrxchg	$t0, $t0, 0x200
@@ -111,12 +111,12 @@ ASM_PFX(_ModuleEntryPoint):
 	bl	DdrEntryAsm
 
 	/* PEI expects physical low addresses until it installs identity page
-	 * tables. Re-enter direct mode with strongly ordered data accesses so
-	 * the UART and PCI bridge remain MMIO throughout the handoff. */
+	 * tables. Keep instruction caching enabled for XIP and keep all data
+	 * accesses strongly ordered while switching to the low PC alias. */
 	dbar	0
 	la.pcrel $t0, .LdramReady
 	bstrpick.d $t0, $t0, 47, 0
-	li.w	$t1, 0x8		/* DA=1, PG=0, DATF=DATM=SUC */
+	li.w	$t1, 0x28		/* DA=1, PG=0, DATF=CC, DATM=SUC */
 	csrwr	$t1, CSR_CRMD
 	jirl	$zero, $t0, 0
 .LdramReady:

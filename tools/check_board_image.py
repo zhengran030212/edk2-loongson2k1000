@@ -101,12 +101,13 @@ def check(image):
                     require(body <= addr < limit, "SEC entry outside its TE section")
                     te_entries.append(addr)
     require(te_entries == [target], f"reset branch {target:#x} misses SEC entry {te_entries}")
-    # Before page tables exist, the entry switches to mapped mode at .Lmapped.
-    # DA=1 was field-proven on the education board; DA=0 (0xb0) takes a TLB
-    # exception on the very next fetch and only produces three error tones.
+    # DA=1, PG=0, DATF=CC and DATM=SUC for real XIP and uncached MMIO.
     entry_code = reset[target:target + 0x400]
-    require(bytes.fromhex("0ce082032c000004") in entry_code,
-            "SEC mapped-mode switch must set CRMD=0xb8 (DA=1, PG=1)")
+    for sequence in ("0ca080032c000004", "0da080032d000004"):
+        require(bytes.fromhex(sequence) in entry_code,
+                "SEC must keep CRMD=0x28 before and after DDR")
+    require(bytes.fromhex("1220001408008403") in reset[target:target + 0x10000],
+            "cold DRAM_INIT poll budget missing")
 
     store = image[0x100000:]
     for _, kind, data, end in files(store):

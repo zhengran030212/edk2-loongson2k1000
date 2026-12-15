@@ -2240,7 +2240,9 @@ t5: value
        整机就静默停住（beep(4) 永远不会响）。$t6 是整段等待的重试预算；
        循环体、GET_MC_CS_MAP、MM_PRINTSTR 只动 $a0-$a5/$t1/$ra，
        而 ddr2_config 返回后没有任何代码读 $t6（mc_init 用到前都先赋值）。 */
-    li.d     $t6, 0x1000
+    /* At 1 GHz, 4096 polls can expire before cold DRAM_INIT.
+       Retain the CS mask and a finite timeout. */
+    li.d     $t6, 0x100000
 
 wait_dram_init:
     //wait initialization complete
