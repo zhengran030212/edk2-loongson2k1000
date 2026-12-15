@@ -32,6 +32,9 @@ LoongsonPciConfigAddress (
   UINTN  Device;
   UINTN  Function;
   UINTN  Register;
+  UINTN  Base;
+  UINTN  Port;
+  UINT32 Route;
 
   Bus      = (Address >> 20) & 0xff;
   Device   = (Address >> 15) & 0x1f;
@@ -43,7 +46,21 @@ LoongsonPciConfigAddress (
   // The physical ECAM base exceeds the positive canonical VA range
   // on the LS2K1000LA. Use SEC's uncached DMW0 for CPU accesses and
   // leave PCI resource descriptors and the platform PCD physical.
-  return (UINTN)LS_MMIO_UNCACHED (FixedPcdGet64 (PcdLoongsonPciConfigBaseAddress)) |
+  Base = (UINTN)LS_MMIO_UNCACHED (FixedPcdGet64 (PcdLoongsonPciConfigBaseAddress));
+
+  // The six integrated ports mirror their directly attached device at
+  // all 32 slots. Only slot zero is real. Query the live secondary bus
+  // numbers so switches further downstream retain all of their slots.
+  if ((Bus != 0) && (Device != 0)) {
+    for (Port = 9; Port <= 14; ++Port) {
+      Route = MmioRead32 (Base | (Port << 11) | 0x18);
+      if ((Route != MAX_UINT32) && (((Route >> 8) & 0xff) == Bus)) {
+        return 0;
+      }
+    }
+  }
+
+  return Base |
          ((Bus != 0) ? BIT28 : 0) | ((Register & 0xf00) << 16) |
          (Bus << 16) | (Device << 11) | (Function << 8) | (Register & 0xff);
 }
@@ -57,7 +74,10 @@ PciRead8 (
   IN UINTN  Address
   )
 {
-  return MmioRead8 (LoongsonPciConfigAddress (Address));
+  UINTN  Reg;
+
+  Reg = LoongsonPciConfigAddress (Address);
+  return (Reg == 0) ? MAX_UINT8 : MmioRead8 (Reg);
 }
 
 /**
@@ -70,7 +90,10 @@ PciWrite8 (
   IN UINT8  Value
   )
 {
-  return MmioWrite8 (LoongsonPciConfigAddress (Address), Value);
+  UINTN  Reg;
+
+  Reg = LoongsonPciConfigAddress (Address);
+  return (Reg == 0) ? Value : MmioWrite8 (Reg, Value);
 }
 
 UINT8
@@ -80,7 +103,7 @@ PciOr8 (
   IN UINT8  OrData
   )
 {
-  return MmioWrite8 (LoongsonPciConfigAddress (Address), (UINT8)(MmioRead8 (LoongsonPciConfigAddress (Address)) | OrData));
+  return PciWrite8 (Address, (UINT8)(PciRead8 (Address) | OrData));
 }
 
 UINT8
@@ -90,7 +113,7 @@ PciAnd8 (
   IN UINT8  AndData
   )
 {
-  return MmioWrite8 (LoongsonPciConfigAddress (Address), (UINT8)(MmioRead8 (LoongsonPciConfigAddress (Address)) & AndData));
+  return PciWrite8 (Address, (UINT8)(PciRead8 (Address) & AndData));
 }
 
 UINT8
@@ -101,7 +124,7 @@ PciAndThenOr8 (
   IN UINT8  OrData
   )
 {
-  return MmioWrite8 (LoongsonPciConfigAddress (Address), (UINT8)((MmioRead8 (LoongsonPciConfigAddress (Address)) & AndData) | OrData));
+  return PciWrite8 (Address, (UINT8)((PciRead8 (Address) & AndData) | OrData));
 }
 
 UINT16
@@ -110,7 +133,10 @@ PciRead16 (
   IN UINTN  Address
   )
 {
-  return MmioRead16 (LoongsonPciConfigAddress (Address));
+  UINTN  Reg;
+
+  Reg = LoongsonPciConfigAddress (Address);
+  return (Reg == 0) ? MAX_UINT16 : MmioRead16 (Reg);
 }
 
 UINT16
@@ -120,7 +146,10 @@ PciWrite16 (
   IN UINT16  Value
   )
 {
-  return MmioWrite16 (LoongsonPciConfigAddress (Address), Value);
+  UINTN  Reg;
+
+  Reg = LoongsonPciConfigAddress (Address);
+  return (Reg == 0) ? Value : MmioWrite16 (Reg, Value);
 }
 
 UINT16
@@ -130,7 +159,7 @@ PciOr16 (
   IN UINT16  OrData
   )
 {
-  return MmioWrite16 (LoongsonPciConfigAddress (Address), (UINT16)(MmioRead16 (LoongsonPciConfigAddress (Address)) | OrData));
+  return PciWrite16 (Address, (UINT16)(PciRead16 (Address) | OrData));
 }
 
 UINT16
@@ -140,7 +169,7 @@ PciAnd16 (
   IN UINT16  AndData
   )
 {
-  return MmioWrite16 (LoongsonPciConfigAddress (Address), (UINT16)(MmioRead16 (LoongsonPciConfigAddress (Address)) & AndData));
+  return PciWrite16 (Address, (UINT16)(PciRead16 (Address) & AndData));
 }
 
 UINT16
@@ -151,7 +180,7 @@ PciAndThenOr16 (
   IN UINT16  OrData
   )
 {
-  return MmioWrite16 (LoongsonPciConfigAddress (Address), (UINT16)((MmioRead16 (LoongsonPciConfigAddress (Address)) & AndData) | OrData));
+  return PciWrite16 (Address, (UINT16)((PciRead16 (Address) & AndData) | OrData));
 }
 
 UINT32
@@ -160,7 +189,10 @@ PciRead32 (
   IN UINTN  Address
   )
 {
-  return MmioRead32 (LoongsonPciConfigAddress (Address));
+  UINTN  Reg;
+
+  Reg = LoongsonPciConfigAddress (Address);
+  return (Reg == 0) ? MAX_UINT32 : MmioRead32 (Reg);
 }
 
 UINT32
@@ -170,7 +202,10 @@ PciWrite32 (
   IN UINT32  Value
   )
 {
-  return MmioWrite32 (LoongsonPciConfigAddress (Address), Value);
+  UINTN  Reg;
+
+  Reg = LoongsonPciConfigAddress (Address);
+  return (Reg == 0) ? Value : MmioWrite32 (Reg, Value);
 }
 
 UINT32
@@ -180,7 +215,7 @@ PciOr32 (
   IN UINT32  OrData
   )
 {
-  return MmioWrite32 (LoongsonPciConfigAddress (Address), MmioRead32 (LoongsonPciConfigAddress (Address)) | OrData);
+  return PciWrite32 (Address, (UINT32)(PciRead32 (Address) | OrData));
 }
 
 UINT32
@@ -190,7 +225,7 @@ PciAnd32 (
   IN UINT32  AndData
   )
 {
-  return MmioWrite32 (LoongsonPciConfigAddress (Address), MmioRead32 (LoongsonPciConfigAddress (Address)) & AndData);
+  return PciWrite32 (Address, (UINT32)(PciRead32 (Address) & AndData));
 }
 
 UINT32
@@ -201,7 +236,7 @@ PciAndThenOr32 (
   IN UINT32  OrData
   )
 {
-  return MmioWrite32 (LoongsonPciConfigAddress (Address), (MmioRead32 (LoongsonPciConfigAddress (Address)) & AndData) | OrData);
+  return PciWrite32 (Address, (UINT32)((PciRead32 (Address) & AndData) | OrData));
 }
 
 #define PCI_BITFIELD_FUNCS(WIDTH)                                              \
