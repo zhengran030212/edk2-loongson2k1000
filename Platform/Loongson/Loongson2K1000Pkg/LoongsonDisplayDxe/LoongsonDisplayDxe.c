@@ -234,8 +234,8 @@ STATIC VOID ReadMonitor (UINTN Base)
   }
 }
 
-// Some boards expose sink DDC directly, without an addressable TPI
-// interface. Both I2C controllers have been initialized by the probes.
+// Direct DDC may coexist with the transmitter TPI on the same bus.
+// The selected I2C controller has already been initialized by the probe.
 // Accept the data only after checking the digital EDID and checksum.
 STATIC VOID ReadDirectDdc (UINTN PhysicalBase)
 {
@@ -624,7 +624,16 @@ LoongsonDisplayDxeEntryPoint (
   }
   if (mEncoderBase != 0) {
     LoongsonBootLogEvent (BOOTLOG_DXE_SII_FOUND, 0);
-    ReadMonitor (mEncoderBase);
+    if (mEncoderBase == LS_MMIO_UNCACHED (LS2K_I2C1_BASE)) {
+      // Education Pi LA wires the monitor directly to I2C1 alongside
+      // the SiI9022A. Requesting the bridge's DDC mux holds SCL low
+      // on this board and prevents subsequent TPI writes. A missing
+      // EDID should use the recovery mode with the TPI still usable.
+      gBS->Stall (1000);
+      ReadDirectDdc (LS2K_I2C1_BASE);
+    } else {
+      ReadMonitor (mEncoderBase);
+    }
   } else {
     DEBUG ((DEBUG_WARN, "%a: SII9022A unavailable on I2C0/I2C1, DC scanout only\n", __func__));
     LoongsonBootLogEvent (BOOTLOG_DXE_SII_MISSING, 0);
