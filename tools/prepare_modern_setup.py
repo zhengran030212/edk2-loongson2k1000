@@ -50,6 +50,10 @@ def prepare(port, edk):
         ["patch", "--batch", "-s", "-p1", "-i", port / "assets/setup/education-pi.patch"],
         cwd=target, check=True,
     )
+    subprocess.run(
+        ["patch", "--batch", "-s", "-p1", "-i", port / "assets/setup/usb-ui.patch"],
+        cwd=target, check=True,
+    )
     # Extend the upstream subset with the translated native HII and board
     # pages. Several stock EDK II UNI sources use UTF-16 with a BOM.
     font = os.environ.get("SETUP_CJK_FONT", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
@@ -76,10 +80,31 @@ def prepare(port, edk):
         subprocess.run(command, cwd=upstream, check=True)
 
     engine = target / "Library/ModernUiEngineLib"
-    subprocess.run([
-        sys.executable, upstream / "Scripts/generate-home-background.py",
-        port / "assets/setup/board-copper.png", engine / "ModernSetupHomeBackground.generated.h",
-    ], check=True)
+    # Keep the RGB565 background within the 4 MiB SPI budget. Apply the
+    # smaller limit only in the build overlay of this pinned generator.
+    generator = (upstream / "Scripts/generate-home-background.py").read_text()
+    if generator.count("image.thumbnail((1280, 800)") != 1:
+        raise ValueError("unexpected background generator revision")
+    with tempfile.TemporaryDirectory() as temporary:
+        bounded = Path(temporary) / "encode565.py"
+        bounded.write_text(generator.replace("image.thumbnail((1280, 800)", "image.thumbnail((1024, 576)"))
+        subprocess.run([
+            sys.executable, bounded, port / "assets/setup/edu-la-studio.png",
+            engine / "ModernSetupHomeBackground.generated.h",
+        ], check=True)
+
+    # Keep the original logo pixels separate from the artwork. Only the
+    # dashboard composites this resource, after measuring the last card.
+    from PIL import Image
+    mark = target / "Application/ModernSetupApp/LoongsonMark.generated.h"
+    with Image.open(port / "assets/setup/loongson.png") as original:
+        if original.size != (226, 60) or original.mode != "RGBA":
+            raise ValueError("unexpected Loongson wordmark format")
+        data = original.tobytes()
+        lines = [f"#define MARK_WIDTH {original.width}", f"#define MARK_HEIGHT {original.height}",
+                 "STATIC CONST UINT8 mLoongsonMark[] = {"]
+        lines.extend("  " + ", ".join(str(x) for x in data[i:i+24]) + "," for i in range(0, len(data), 24))
+        mark.write_text("\n".join(lines + ["};", ""]))
     # The backdrop implementation resides in a library. Set its build option
     # on that library so both the App and native HII engine embed the artwork.
     inf = engine / "ModernUiEngineLib.inf"

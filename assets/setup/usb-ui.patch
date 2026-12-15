@@ -1,0 +1,304 @@
+--- a/Application/ModernSetupApp/ModernSetupApp.c
++++ b/Application/ModernSetupApp/ModernSetupApp.c
+@@ -224,7 +224,9 @@
+       // frame.
+       //
+       ModernSetupInvalidatePointerCursor ();
++      ModernUiBeginFrame ();
+       ModernSetupDrawCurrentPage (&Ui, Theme, Page, Focus, DashboardSelection, BootSelection, DeviceSelection, PreferencesSelection, ExitSelection, StatusMessage);
++      ModernUiEndFrame ();
+       if (PointerVisible) {
+         ModernSetupMovePointerCursor (&Ui, Theme, PointerX, PointerY);
+         LastCursorX = PointerX;
+--- a/Application/ModernSetupApp/ModernSetupAppBackground.c
++++ b/Application/ModernSetupApp/ModernSetupAppBackground.c
+@@ -17,14 +17,14 @@
+ 
+ BOOLEAN ModernSetupDrawHomeBackground (IN MODERN_UI_RENDER_CONTEXT *Ui, IN MODERN_UI_RECT Region)
+ {
+-  return ModernUiBackdropPrepare (Ui, Region);
++  return ModernUiBackdropRedraw (Ui, Region);
+ }
+ 
+ BOOLEAN ModernSetupDrawPageBase (IN MODERN_UI_RENDER_CONTEXT *Ui,
+   IN CONST MODERN_UI_THEME *Theme, IN SETUP_PAGE Page)
+ {
+   // One fixed full-screen crop for every App page and native form.
+-  if (ModernUiBackdropPrepare (Ui, (MODERN_UI_RECT){ 0, 0, Ui->Width, Ui->Height })) {
++  if (ModernUiBackdropRedraw (Ui, (MODERN_UI_RECT){ 0, 0, Ui->Width, Ui->Height })) {
+     return TRUE;
+   }
+   ModernUiClear (Ui, Theme->Background);
+--- a/Application/ModernSetupApp/ModernSetupAppChrome.c
++++ b/Application/ModernSetupApp/ModernSetupAppChrome.c
+@@ -633,7 +633,11 @@
+     return;
+   }
+ 
+-  if (EFI_ERROR (gRT->GetTime (&Time, NULL))) {
++  if (EFI_ERROR (gRT->GetTime (&Time, NULL)) ||
++      (Time.Year < 1900) || (Time.Year > 9999) ||
++      (Time.Month == 0) || (Time.Month > 12) ||
++      (Time.Day == 0) || (Time.Day > 31) ||
++      (Time.Hour > 23) || (Time.Minute > 59) || (Time.Second > 59)) {
+     return;
+   }
+ 
+@@ -1136,7 +1140,8 @@
+   return (MODERN_UI_RECT){
+            SCREEN_MARGIN,
+            TOP_BAR_HEIGHT + TAB_BAR_HEIGHT + PAGE_TITLE_HEIGHT,
+-           Ui->Width - (SCREEN_MARGIN * 2),
++           ((Ui->Width >= 1440) && (Ui->Height >= 864)) ?
++             Ui->Width / 2 - SCREEN_MARGIN : Ui->Width - (SCREEN_MARGIN * 2),
+            Ui->Height - TOP_BAR_HEIGHT - TAB_BAR_HEIGHT - PAGE_TITLE_HEIGHT - FOOTER_HEIGHT - SCREEN_MARGIN
+          };
+ }
+--- a/Application/ModernSetupApp/ModernSetupAppDashboard.c
++++ b/Application/ModernSetupApp/ModernSetupAppDashboard.c
+@@ -9,6 +9,8 @@
+ **/
+ 
+ #include "ModernSetupAppInternal.h"
++#include "LoongsonMark.generated.h"
++#include <Library/MemoryAllocationLib.h>
+ 
+ STATIC
+ BOOLEAN
+@@ -477,4 +479,34 @@
+       }
+     }
+   }
+-}
++  // Keep all original hit targets within Content. The brand block occupies
++  // only the unused space below the final row of shortcuts.
++  if (Grid.Visible && (Ui->Width >= 1440) && (Ui->Height >= 864)) {
++    UINTN Bottom = Grid.Panel.Y + Grid.Rows * (Grid.CardHeight + Grid.CardGap) - Grid.CardGap;
++    UINTN Limit = Ui->Height - FOOTER_HEIGHT;
++    if ((Bottom + 94 <= Limit) && (Content.Width >= 560)) {
++      UINTN MarkY = Bottom + (Limit - Bottom - MARK_HEIGHT) / 2;
++      UINTN MarkX = Content.X + 16;
++      MODERN_UI_RECT Mark = { MarkX, MarkY, MARK_WIDTH, MARK_HEIGHT };
++      EFI_GRAPHICS_OUTPUT_BLT_PIXEL *Pixels = AllocatePool (MARK_WIDTH * MARK_HEIGHT * sizeof (*Pixels));
++      if (Pixels != NULL) {
++        if (!EFI_ERROR (ModernUiCaptureRect (Ui, Mark, Pixels))) {
++          UINTN I;
++          for (I = 0; I < MARK_WIDTH * MARK_HEIGHT; ++I) {
++            CONST UINT8 *P = &mLoongsonMark[4 * I];
++            UINTN Alpha = P[3];
++            Pixels[I].Red   = (UINT8)((P[0] * Alpha + Pixels[I].Red   * (255 - Alpha) + 127) / 255);
++            Pixels[I].Green = (UINT8)((P[1] * Alpha + Pixels[I].Green * (255 - Alpha) + 127) / 255);
++            Pixels[I].Blue  = (UINT8)((P[2] * Alpha + Pixels[I].Blue  * (255 - Alpha) + 127) / 255);
++          }
++          ModernUiRestoreRect (Ui, Mark, Pixels);
++        }
++        FreePool (Pixels);
++      }
++      X = MarkX + MARK_WIDTH + 28;
++      ModernUiFillRect (Ui, (MODERN_UI_RECT){ X, MarkY + 5, 1, MARK_HEIGHT - 10 }, Theme->Border);
++      ModernUiDrawTextFit (Ui, X + 26, MarkY + 4, 255, Zh ? L"龙芯教育派 LA" : L"Education Pi LA", Theme->Text, Theme->Background);
++      ModernUiDrawTextFit (Ui, X + 26, MarkY + 35, 255, L"LS2K1000LA   /   LoongArch", Theme->MutedText, Theme->Background);
++    }
++  }
++}
+--- a/Application/ModernSetupApp/ModernSetupAppPages.c
++++ b/Application/ModernSetupApp/ModernSetupAppPages.c
+@@ -2321,5 +2321,5 @@
+ 
+   ModernSetupDrawFooter (Ui, Theme, Focus, StatusMessage);
+   Ui->TransparentText = FALSE;
+-  ModernSetupReleaseHomeBackground ();
+-}
++  // The EngineLib destructor releases the immutable backdrop on exit.
++}
+--- a/Include/ModernUi/ModernUiRenderer.h
++++ b/Include/ModernUi/ModernUiRenderer.h
+@@ -16,6 +16,10 @@
+ #include <Protocol/HiiFont.h>
+ 
+ #include <ModernUi/ModernUiTheme.h>
++
++// Full-page composition only. Popups, pointer and clock updates remain immediate.
++VOID ModernUiBeginFrame (VOID);
++VOID ModernUiEndFrame (VOID);
+ 
+ //
+ // Minimum GOP mode the modern renderer treats as usable. The modern chrome
+@@ -733,4 +737,13 @@
+   IN CONST EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *Buffer
+   );
+ 
++EFI_STATUS
++ModernUiBlendBackdrop (
++  IN MODERN_UI_RECT                       Rect,
++  IN CONST EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *Art,
++  IN UINTN                                Stride,
++  IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL        Color,
++  IN UINT8                                Alpha
++  );
++
+ #endif
+--- a/Library/ModernUiEngineLib/ModernUiBackdrop.c
++++ b/Library/ModernUiEngineLib/ModernUiBackdrop.c
+@@ -76,11 +76,6 @@
+   )
+ {
+ #if MODERN_SETUP_HOME_BACKGROUND
+-  EFI_GRAPHICS_OUTPUT_BLT_PIXEL *Pixels;
+-  EFI_GRAPHICS_OUTPUT_BLT_PIXEL Art;
+-  UINTN X, Y;
+-  EFI_STATUS Status;
+-
+   if ((Ui != NULL) && (Ui == mHomeOwner) && (mHomePristine != NULL) &&
+       (Ui->Width == mHomeWidth) && (Ui->Height == mHomeHeight) &&
+       (Rect.Width > 0) && (Rect.Height > 0) &&
+@@ -90,23 +85,10 @@
+       (Rect.Width <= mHomeRegion.Width - (Rect.X - mHomeRegion.X)) &&
+       (Rect.Height <= mHomeRegion.Height - (Rect.Y - mHomeRegion.Y)))
+   {
+-    Pixels = AllocatePool (Rect.Width * Rect.Height * sizeof (*Pixels));
+-    if (Pixels != NULL) {
+-      for (Y = 0; Y < Rect.Height; Y++) {
+-        for (X = 0; X < Rect.Width; X++) {
+-          Art = mHomePristine[(Rect.Y - mHomeRegion.Y + Y) * mHomeRegion.Width +
+-                             Rect.X - mHomeRegion.X + X];
+-          Pixels[Y * Rect.Width + X].Red = (UINT8)(((UINTN)Color.Red * Alpha + Art.Red * (255 - Alpha) + 127) / 255);
+-          Pixels[Y * Rect.Width + X].Green = (UINT8)(((UINTN)Color.Green * Alpha + Art.Green * (255 - Alpha) + 127) / 255);
+-          Pixels[Y * Rect.Width + X].Blue = (UINT8)(((UINTN)Color.Blue * Alpha + Art.Blue * (255 - Alpha) + 127) / 255);
+-          Pixels[Y * Rect.Width + X].Reserved = 0;
+-        }
+-      }
+-      Status = ModernUiRestoreRect (Ui, Rect, Pixels);
+-      FreePool (Pixels);
+-      if (!EFI_ERROR (Status)) {
+-        return;
+-      }
++    if (!EFI_ERROR (ModernUiBlendBackdrop (
++          Rect, mHomePristine + (Rect.Y - mHomeRegion.Y) * mHomeRegion.Width +
++          (Rect.X - mHomeRegion.X), mHomeRegion.Width, Color, Alpha))) {
++      return;
+     }
+   }
+ #endif
+@@ -126,6 +108,7 @@
+   EFI_GRAPHICS_OUTPUT_BLT_PIXEL A, B, C, D;
+   EFI_STATUS Status;
+   UINTN CropWidth, CropHeight, Left, Top;
++  UINTN InsetX, InsetY, ArtWidth, ArtHeight;
+   UINTN SourceX, SourceY, NextX, NextY, Fx, Fy, X, Y;
+ 
+   ModernUiBackdropRelease ();
+@@ -138,12 +121,17 @@
+     return FALSE;
+   }
+ 
++  // Keep the board clear of both the navigation strip and the left column.
++  InsetX = (Region.Width >= 1440 && Region.Height >= 864) ? Region.Width * 8 / 100 : 0;
++  InsetY = (InsetX != 0) ? Region.Height * 6 / 100 : 0;
++  ArtWidth = Region.Width - InsetX;
++  ArtHeight = Region.Height - InsetY - InsetY / 3;
+   CropWidth  = HOME_BACKGROUND_WIDTH;
+   CropHeight = HOME_BACKGROUND_HEIGHT;
+-  if (Region.Width * CropHeight > Region.Height * CropWidth) {
+-    CropHeight = MAX (1, CropWidth * Region.Height / Region.Width);
++  if (ArtWidth * CropHeight > ArtHeight * CropWidth) {
++    CropHeight = MAX (1, CropWidth * ArtHeight / ArtWidth);
+   } else {
+-    CropWidth = MAX (1, CropHeight * Region.Width / Region.Height);
++    CropWidth = MAX (1, CropHeight * ArtWidth / ArtHeight);
+   }
+   Left = (HOME_BACKGROUND_WIDTH - CropWidth) / 2;
+   Top  = (HOME_BACKGROUND_HEIGHT - CropHeight) / 2;
+@@ -153,12 +141,12 @@
+   }
+ 
+   for (Y = 0; Y < Region.Height; Y++) {
+-    SourceY = (Region.Height > 1) ? Y * (CropHeight - 1) * 256 / (Region.Height - 1) : 0;
++    SourceY = (ArtHeight > 1) ? MIN (Y - MIN (Y, InsetY), ArtHeight - 1) * (CropHeight - 1) * 256 / (ArtHeight - 1) : 0;
+     Fy = SourceY & 255;
+     SourceY = Top + (SourceY >> 8);
+     NextY = MIN (SourceY + 1, Top + CropHeight - 1);
+     for (X = 0; X < Region.Width; X++) {
+-      SourceX = (Region.Width > 1) ? X * (CropWidth - 1) * 256 / (Region.Width - 1) : 0;
++      SourceX = (ArtWidth > 1) ? MIN (X - MIN (X, InsetX), ArtWidth - 1) * (CropWidth - 1) * 256 / (ArtWidth - 1) : 0;
+       Fx = SourceX & 255;
+       SourceX = Left + (SourceX >> 8);
+       NextX = MIN (SourceX + 1, Left + CropWidth - 1);
+--- a/Library/ModernUiLvglRendererLib/ModernUiRendererLib.c
++++ b/Library/ModernUiLvglRendererLib/ModernUiRendererLib.c
+@@ -58,6 +58,7 @@
+ STATIC BOOLEAN                        mLvglReady  = FALSE;
+ STATIC lv_display_t                   *mDisplay   = NULL;
+ STATIC lv_obj_t                       *mCanvas    = NULL;
++STATIC BOOLEAN                        mBuildingFrame;
+ STATIC EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *mCanvasBuf = NULL;
+ STATIC VOID                           *mDispBuf   = NULL;
+ STATIC UINTN                          mCanvasW    = 0;
+@@ -128,7 +129,7 @@
+   IN UINTN  Height
+   )
+ {
+-  if (!mLvglReady || (mGop == NULL) || (mCanvasBuf == NULL)) {
++  if (mBuildingFrame || !mLvglReady || (mGop == NULL) || (mCanvasBuf == NULL)) {
+     return;
+   }
+ 
+@@ -1680,3 +1681,58 @@
+   BltCanvasRegion (Rect.X, Rect.Y, Rect.Width, Rect.Height);
+   return EFI_SUCCESS;
+ }
++
++VOID
++ModernUiBeginFrame (VOID)
++{
++  mBuildingFrame = TRUE;
++}
++
++VOID
++ModernUiEndFrame (VOID)
++{
++  mBuildingFrame = FALSE;
++  BltCanvasRegion (0, 0, mCanvasW, mCanvasH);
++}
++
++// Blend straight into the in-RAM shadow canvas. The two 16-bit lanes
++// carry B and R without overflow. All channels use the same 8-bit weights.
++EFI_STATUS
++ModernUiBlendBackdrop (
++  IN MODERN_UI_RECT                       Rect,
++  IN CONST EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *Art,
++  IN UINTN                                Stride,
++  IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL        Color,
++  IN UINT8                                Alpha
++  )
++{
++  UINTN X, Y;
++  UINT32 A, B, Rb, Green, Src;
++  EFI_GRAPHICS_OUTPUT_BLT_PIXEL *Dst;
++
++  if (!mLvglReady || (mCanvasBuf == NULL) || (Art == NULL) ||
++      (Rect.Width == 0) || (Rect.Height == 0) || (Stride < Rect.Width) ||
++      (Rect.X > mCanvasW) || (Rect.Width > mCanvasW - Rect.X) ||
++      (Rect.Y > mCanvasH) || (Rect.Height > mCanvasH - Rect.Y)) {
++    return EFI_INVALID_PARAMETER;
++  }
++  A     = (UINT32)Alpha + (Alpha >> 7);
++  B     = 256 - A;
++  Rb    = (((UINT32)Color.Red << 16) | Color.Blue) * A + 0x00800080;
++  Green = Color.Green * A + 128;
++  for (Y = 0; Y < Rect.Height; ++Y) {
++    Dst = &mCanvasBuf[(Y + Rect.Y) * mCanvasW + Rect.X];
++    for (X = 0; X < Rect.Width; ++X) {
++      Src = (((UINT32)Art[X].Red << 16) | Art[X].Blue) * B + Rb;
++      Dst[X].Blue     = (UINT8)(Src >> 8);
++      Dst[X].Red      = (UINT8)(Src >> 24);
++      Dst[X].Green    = (UINT8)((Green + Art[X].Green * B) >> 8);
++      Dst[X].Reserved = 0;
++    }
++    if (Y + 1 < Rect.Height) {
++      Art += Stride;
++    }
++  }
++  BltCanvasRegion (Rect.X, Rect.Y, Rect.Width, Rect.Height);
++  return EFI_SUCCESS;
++}
