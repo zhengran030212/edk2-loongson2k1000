@@ -295,10 +295,6 @@ OhciControlTransfer (
 
   EFI_PCI_IO_PROTOCOL_OPERATION  MapOp;
 
-  UINTN                          ActualSendLength;
-  UINTN                          LeftLength;
-  UINT8                          DataToggle;
-
   VOID                           *ReqMapping = NULL;
   UINTN                          ReqMapLength = 0;
   EFI_PHYSICAL_ADDRESS           ReqMapPhyAddr = 0;
@@ -379,14 +375,20 @@ OhciControlTransfer (
     Status = Ohc->PciIo->Map (Ohc->PciIo, MapOp, (UINT8 *)Request, &ReqMapLength, &ReqMapPhyAddr, &ReqMapping);
     if (EFI_ERROR(Status)) {
       DEBUG ((EFI_D_INFO, "OhciControlTransfer: Fail to Map Request Buffer\r\n"));
-      goto FREE_ED_BUFF;
+      goto UNMAP_DATA_BUFF;
     }
+  }
+  if ((ReqMapLength != sizeof (*Request)) || (ReqMapPhyAddr == 0) ||
+      (ReqMapPhyAddr > MAX_UINT32 - (sizeof (*Request) - 1))) {
+    Status = EFI_BAD_BUFFER_SIZE;
+    *TransferResult = EFI_USB_ERR_BUFFER;
+    goto UNMAP_DATA_BUFF;
   }
   SetupTd = OhciCreateTD (Ohc);
   if (SetupTd == NULL) {
     Status = EFI_OUT_OF_RESOURCES;
     DEBUG ((EFI_D_INFO, "OhciControlTransfer: Fail to allocate Setup TD buffer\r\n"));
-    goto UNMAP_SETUP_BUFF;
+    goto UNMAP_DATA_BUFF;
   }
   HeadTd = SetupTd;
   OhciSetTDField (SetupTd, TD_PDATA, 0);
@@ -413,20 +415,24 @@ OhciControlTransfer (
     Status = Ohc->PciIo->Map (Ohc->PciIo, MapOp, Data, &DataMapLength, &DataMapPhyAddr, &DataMapping);
     if (EFI_ERROR(Status)) {
       DEBUG ((EFI_D_INFO, "OhciControlTransfer: Fail To Map Data Buffer\r\n"));
-      goto FREE_TD_BUFF;
+      goto UNMAP_DATA_BUFF;
+    }
+    if ((DataMapLength != *DataLength) || (DataMapPhyAddr == 0) ||
+        (DataMapPhyAddr > MAX_UINT32 - (DataMapLength - 1))) {
+      Status = EFI_BAD_BUFFER_SIZE;
+      *TransferResult = EFI_USB_ERR_BUFFER;
+      goto UNMAP_DATA_BUFF;
     }
   }
+
   //
-  //Data Stage
+  // A general TD can cover two adjacent 4 KiB pages. Our 4 KiB limit
+  // fits even for unaligned mappings. Let the ED's MaxPacketSize do the
+  // packetization. With rounding enabled a short IN completes this TD
+  // and the controller immediately runs the status stage. Separate TDs
+  // per packet would leave a further IN queued after a short descriptor.
   //
-  LeftLength = DataMapLength;
-  ActualSendLength = DataMapLength;
-  DataToggle = 1;
-  while (LeftLength > 0) {
-    ActualSendLength = LeftLength;
-    if (LeftLength > MaxPacketLength) {
-      ActualSendLength = MaxPacketLength;
-    }
+  if (DataMapLength != 0) {
     DataTd = OhciCreateTD (Ohc);
     if (DataTd == NULL) {
       DEBUG ((EFI_D_INFO, "OhciControlTransfer: Fail to allocate buffer for Data Stage TD\r\n"));
@@ -437,19 +443,16 @@ OhciControlTransfer (
     OhciSetTDField (DataTd, TD_BUFFER_ROUND, 1);
     OhciSetTDField (DataTd, TD_DIR_PID, DataPidDir);
     OhciSetTDField (DataTd, TD_DELAY_INT, TD_NO_DELAY);
-    OhciSetTDField (DataTd, TD_DT_TOGGLE, DataToggle);
+    OhciSetTDField (DataTd, TD_DT_TOGGLE, 1); // DATA1
     OhciSetTDField (DataTd, TD_ERROR_CNT, 0);
     OhciSetTDField (DataTd, TD_COND_CODE, TD_TOBE_PROCESSED);
     OhciSetTDField (DataTd, TD_CURR_BUFFER_PTR, (UINT32) DataMapPhyAddr);
-    OhciSetTDField (DataTd, TD_BUFFER_END_PTR, (UINT32)(DataMapPhyAddr + ActualSendLength - 1));
+    OhciSetTDField (DataTd, TD_BUFFER_END_PTR, (UINT32)(DataMapPhyAddr + DataMapLength - 1));
     OhciSetTDField (DataTd, TD_NEXT_PTR, 0);
-    DataTd->ActualSendLength = (UINT32)ActualSendLength;
+    DataTd->ActualSendLength = (UINT32)DataMapLength;
     DataTd->DataBuffer = (UINT32)DataMapPhyAddr;
     DataTd->NextTDPointer = 0;
     OhciLinkTD (HeadTd, DataTd);
-    DataToggle ^= 1;
-    DataMapPhyAddr += ActualSendLength;
-    LeftLength -= ActualSendLength;
   }
   //
   // Status Stage
@@ -545,8 +548,11 @@ OhciControlTransfer (
       DEBUG ((EFI_D_INFO, "Control pipe broken\r\n"));
     }
     *DataLength = 0;
-  } else {
-    DEBUG ((EFI_D_INFO, "Control transfer successed\r\n"));
+  } else if (!EFI_ERROR (Status) && (DataTd != NULL)) {
+    Status = OhciGetCompletedLength (DataTd, DataLength);
+    if (EFI_ERROR (Status)) {
+      *TransferResult = EFI_USB_ERR_BUFFER;
+    }
   }
 
 UNMAP_DATA_BUFF:
@@ -560,19 +566,16 @@ UNMAP_DATA_BUFF:
     Ohc->PciIo->Unmap(Ohc->PciIo, DataMapping);
   }
 
-FREE_TD_BUFF:
   while (HeadTd) {
     DataTd = HeadTd;
     HeadTd = (TD_DESCRIPTOR *)(UINTN)(HeadTd->NextTDPointer);
     UsbHcFreeMem(Ohc->MemPool, DataTd, sizeof(TD_DESCRIPTOR));
   }
 
-UNMAP_SETUP_BUFF:
   if(ReqMapping != NULL) {
     Ohc->PciIo->Unmap(Ohc->PciIo, ReqMapping);
   }
 
-FREE_ED_BUFF:
   UsbHcFreeMem(Ohc->MemPool, Ed, sizeof(ED_DESCRIPTOR));
 
 CTRL_EXIT:

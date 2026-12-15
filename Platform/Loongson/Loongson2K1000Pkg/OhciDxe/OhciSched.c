@@ -365,11 +365,37 @@ OhciTDConditionCodeToStatus (
 }
 
 /**
+  On a short packet the HC leaves CBP at the first untransferred byte.
+  CBP is zero for a full buffer. The DMA mapping is contiguous.
+**/
+EFI_STATUS
+OhciGetCompletedLength (
+  IN  CONST TD_DESCRIPTOR  *Td,
+  OUT UINTN                *Length
+  )
+{
+  UINT32  Current;
+
+  Current = Td->CurrBufferPointer;
+  if (Current == 0) {
+    *Length = Td->ActualSendLength;
+  } else if ((Current < Td->DataBuffer) ||
+             (Current - Td->DataBuffer > Td->ActualSendLength)) {
+    *Length = 0;
+    return EFI_DEVICE_ERROR;
+  } else {
+    *Length = Current - Td->DataBuffer;
+  }
+
+  return EFI_SUCCESS;
+}
+
+/**
 
   Invoke callbacks hooked on done TDs
 
   @Param  Entry                 Interrupt transfer transaction information data structure
-  @Param  Context               Ohc private data
+  @Param  Result                USB completion status
 
 **/
 
@@ -379,24 +405,21 @@ OhciInvokeInterruptCallBack(
   IN  UINT32                   Result
 )
 {
-  //Generally speaking, Keyboard driver should not
-  //check the Keyboard buffer if an error happens, it will be robust
-  //if we NULLed the buffer once error happens
-  if (Result) {
-    Entry->CallBackFunction (
-             NULL,
-             0,
-             Entry->Context,
-             Result
-             );
-  }else{
-    Entry->CallBackFunction (
-             (VOID *)(UINTN)(Entry->DataTd->DataBuffer),
-             Entry->DataTd->ActualSendLength,
-             Entry->Context,
-             Result
-             );
+  UINTN  Length;
+
+  Length = 0;
+  if ((Result == EFI_USB_NOERROR) &&
+      EFI_ERROR (OhciGetCompletedLength (Entry->DataTd, &Length))) {
+    Result = EFI_USB_ERR_BUFFER;
   }
+
+  // A HID report can be much shorter than the endpoint's maximum packet.
+  Entry->CallBackFunction (
+           (Result == EFI_USB_NOERROR) ? (VOID *)(UINTN)Entry->DataTd->DataBuffer : NULL,
+           Length,
+           Entry->Context,
+           Result
+           );
 }
 
 

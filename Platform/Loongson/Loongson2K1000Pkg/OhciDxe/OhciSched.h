@@ -20,6 +20,13 @@ WITHOUT WARRANTIES OR REPRESENTATIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED.
 
 #include "Descriptor.h"
 
+// Return the number of bytes transferred by a completed general TD.
+EFI_STATUS
+OhciGetCompletedLength (
+  IN  CONST TD_DESCRIPTOR  *Td,
+  OUT UINTN                *Length
+  );
+
 #define HCCA_MEM_SIZE     256
 #define GRID_SIZE         16
 #define GRID_SHIFT        4
