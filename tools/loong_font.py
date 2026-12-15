@@ -16,6 +16,13 @@ def generate(out, regular, bold, index):
         extras.update(re.findall(r'[\u3000-\u9fff]',cfile.read_text()))
     for cfile in (out.parent.parent/'Library/ModernUiStringLib').glob('*.c'):
         extras.update(re.findall(r'[\u3000-\u9fff]',cfile.read_text()))
+    # Live boot and HII titles can come from external UNI packages. Mirror
+    # the staged glyph coverage, including the board-specific forms.
+    upstream = out.parent.parent / 'Library/ModernUiRendererLib/ModernUiGlyphs.c'
+    if upstream.exists():
+        extras.update(chr(int(x,16)) for x in re.findall(
+            r'^  \{ 0x([0-9A-Fa-f]+),',upstream.read_text(encoding='utf-8'),re.M))
+    extras.update("龙芯超频设置启动维护管理器，。！？（）")
     rows = []
     data = bytearray()
     sizes = [(17,regular,small), (20,regular,small|extras), (23,bold,small|extras),
