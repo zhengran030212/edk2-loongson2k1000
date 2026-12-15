@@ -1,8 +1,8 @@
 /** @file
   Loongson 2K1000LA display (DC + SII9022A HDMI) GOP driver.
 
-  Brings up the on-chip display controller (DC0 -> DVO0 -> SII9022A HDMI
-  transmitter on the Education Pi's I2C0 bus) using monitor timings, allocates a
+  Brings up the on-chip display controller and the SiI9022A HDMI
+  transmitter using the detected I2C bus and monitor timings, allocates a
   framebuffer, publishes EFI_GRAPHICS_OUTPUT_PROTOCOL and paints the
   platform boot logo so the panel/HDMI shows output from firmware on.
 
@@ -616,7 +616,7 @@ LoongsonDisplayDxeEntryPoint (
   }
   mDcBase = LS_MMIO_UNCACHED (Bar0 & 0xfffffff0u);
 
-  // Education Pi uses DVO0/I2C0. The PAI_UDB reference firmware uses I2C1.
+  // Probe both buses. The tested Education Pi LA responds on I2C1 after SEC reset.
   if (Sii9022aInit (LS2K_I2C0_BASE)) {
     mEncoderBase = LS_MMIO_UNCACHED (LS2K_I2C0_BASE);
   } else if (Sii9022aInit (LS2K_I2C1_BASE)) {

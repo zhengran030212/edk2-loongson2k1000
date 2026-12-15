@@ -99,8 +99,32 @@ ASM_PFX(_ModuleEntryPoint):
 	st.w	$t1, $t0, 8
 	dbar	0
 
-	/* No UART or stack dependency for the first reset tone. */
+	/* The Education Pi LA needs a low pulse on GPIO36 before the
+	 * SiI9022A TPI responds on I2C1. The SoC reset alone can leave
+	 * only the monitor DDC visible. GPIO36 and the GPIO39 buzzer
+	 * share the SDIO mux. Leave the entire group alone in SDIO mode. */
+	ld.w	$t1, $t0, 0
+	bstrpick.w $t1, $t1, 20, 20
+	bnez	$t1, .LstartSerial
+	li.d	$t0, (DMW_UC | 0x1fe00500)
+	ld.w	$t1, $t0, 0x14
+	bstrins.w $t1, $zero, 4, 4	/* Preload GPIO36 low before enabling it. */
+	st.w	$t1, $t0, 0x14
+	dbar	0
+	ld.w	$t1, $t0, 4
+	bstrins.w $t1, $zero, 4, 4	/* OEN is active low. */
+	st.w	$t1, $t0, 4
+	dbar	0
+
+	/* Hold reset across the existing 200 ms tone, then release to
+	 * the board pull-up. Re-read OEN to preserve the buzzer state. */
 	bl	LoongsonBeepReset
+	li.d	$t0, (DMW_UC | 0x1fe00500)
+	ld.w	$t1, $t0, 4
+	ori	$t1, $t1, 0x10
+	st.w	$t1, $t0, 4
+	dbar	0
+.LstartSerial:
 	bl	initserial
 	la.pcrel $a0, .LcoldBanner
 	bl	stringserial
