@@ -54,6 +54,14 @@ def prepare(port, edk):
         ["patch", "--batch", "-s", "-p1", "-i", port / "assets/setup/usb-ui.patch"],
         cwd=target, check=True,
     )
+    subprocess.run(
+        ["patch", "--batch", "-s", "-p1", "-i", port / "assets/setup/education-la.patch"],
+        cwd=target, check=True,
+    )
+    app = target / "Application/ModernSetupApp"
+    art = port / "assets/setup/loong"
+    for filename in ("LoongsonUi.h", "LoongsonUi.c", "LoongsonGlue.c"):
+        shutil.copyfile(art / filename, app / filename)
     # Extend the upstream subset with the translated native HII and board
     # pages. Several stock EDK II UNI sources use UTF-16 with a BOM.
     font = os.environ.get("SETUP_CJK_FONT", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
@@ -87,14 +95,16 @@ def prepare(port, edk):
         raise ValueError("unexpected background generator revision")
     with tempfile.TemporaryDirectory() as temporary:
         bounded = Path(temporary) / "encode565.py"
-        bounded.write_text(generator.replace("image.thumbnail((1280, 800)", "image.thumbnail((1024, 576)"))
+        bounded.write_text(generator.replace("image.thumbnail((1280, 800)", "image.thumbnail((1200, 462)"))
         subprocess.run([
-            sys.executable, bounded, port / "assets/setup/edu-la-studio.png",
-            engine / "ModernSetupHomeBackground.generated.h",
+            sys.executable, bounded, art / "edu-dragon.png",
+            app / "ModernSetupHomeBackground.generated.h",
         ], check=True)
 
-    # Keep the original logo pixels separate from the artwork. Only the
-    # dashboard composites this resource, after measuring the last card.
+    # Use the same type family in the navigation, hero and dynamic rows.
+    heavy = os.environ.get("SETUP_CJK_BOLD", str(Path(font).with_name("NotoSansCJK-Bold.ttc")))
+    subprocess.run([sys.executable, port / "tools/loong_font.py", app, font, heavy, "2"], check=True)
+    # The mark is composited independently of any system status fields.
     from PIL import Image
     mark = target / "Application/ModernSetupApp/LoongsonMark.generated.h"
     with Image.open(port / "assets/setup/loongson.png") as original:
@@ -105,14 +115,8 @@ def prepare(port, edk):
                  "STATIC CONST UINT8 mLoongsonMark[] = {"]
         lines.extend("  " + ", ".join(str(x) for x in data[i:i+24]) + "," for i in range(0, len(data), 24))
         mark.write_text("\n".join(lines + ["};", ""]))
-    # The backdrop implementation resides in a library. Set its build option
-    # on that library so both the App and native HII engine embed the artwork.
-    inf = engine / "ModernUiEngineLib.inf"
-    with inf.open("a") as module_inf:
-        module_inf.write("\n[BuildOptions]\n  GCC:*_*_*_CC_FLAGS = -DMODERN_SETUP_HOME_BACKGROUND=1\n")
-    backdrop = engine / "ModernUiBackdrop.c"
-    backdrop.write_text(backdrop.read_text().replace(
-        "#include <ModernSetupHomeBackground.generated.h>", '#include "ModernSetupHomeBackground.generated.h"'))
+    # The photograph belongs to the application only. Native HII forms
+    # keep their own flat surface and never load another copy of the art.
 
     # Keep the browser bound to the exact native source the upstream review
     # implementation was written for, including the working-copy input bytes.

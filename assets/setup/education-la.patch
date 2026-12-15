@@ -1,0 +1,454 @@
+--- a/Application/ModernSetupApp/ModernSetupApp.c
++++ b/Application/ModernSetupApp/ModernSetupApp.c
+@@ -522,6 +522,14 @@
+ 
+     switch (Event.Type) {
+       case ModernUiInputUp:
++        if ((Page == PageDashboard) && (Focus == SetupFocusContent) && LaIsActive (&Ui)) {
++          int Next = LaMove ((int)DashboardSelection, (int)ModernSetupDashboardVisibleQuickCardCount (), 0);
++          if (Next < 0) Focus = SetupFocusNav;
++          else DashboardSelection = (UINTN)Next;
++          Redraw = TRUE;
++          StatusMessage[0] = 0;
++          break;
++        }
+         if ((Focus == SetupFocusContent) && (Page == PagePreferences) && mModernSetupPreferencePopupOpen) {
+           ModernSetupHandlePreferencePopupUp ();
+         } else if ((Focus == SetupFocusContent) && (Page == PageExit) && mModernSetupLanguageDropdownOpen) {
+@@ -550,6 +558,14 @@
+         Redraw = TRUE;
+         break;
+       case ModernUiInputDown:
++        if ((Page == PageDashboard) && (Focus == SetupFocusContent) && LaIsActive (&Ui)) {
++          int Next = LaMove ((int)DashboardSelection, (int)ModernSetupDashboardVisibleQuickCardCount (), 1);
++          if (Next < 0) Focus = SetupFocusNav;
++          else DashboardSelection = (UINTN)Next;
++          Redraw = TRUE;
++          StatusMessage[0] = 0;
++          break;
++        }
+         if ((Focus == SetupFocusContent) && (Page == PagePreferences) && mModernSetupPreferencePopupOpen) {
+           ModernSetupHandlePreferencePopupDown ();
+         } else if ((Focus == SetupFocusContent) && (Page == PageExit) && mModernSetupLanguageDropdownOpen) {
+@@ -586,6 +602,14 @@
+         Redraw = TRUE;
+         break;
+       case ModernUiInputLeft:
++        if ((Page == PageDashboard) && (Focus == SetupFocusContent) && LaIsActive (&Ui)) {
++          int Next = LaMove ((int)DashboardSelection, (int)ModernSetupDashboardVisibleQuickCardCount (), 2);
++          if (Next < 0) Focus = SetupFocusNav;
++          else DashboardSelection = (UINTN)Next;
++          Redraw = TRUE;
++          StatusMessage[0] = 0;
++          break;
++        }
+         if ((Focus == SetupFocusContent) && (Page == PagePreferences) && mModernSetupPreferencePopupOpen) {
+           ModernSetupCancelPreferencePopup ();
+         } else if ((Focus == SetupFocusContent) && (Page == PageExit) && mModernSetupLanguageDropdownOpen) {
+@@ -610,6 +634,14 @@
+         Redraw = TRUE;
+         break;
+       case ModernUiInputRight:
++        if ((Page == PageDashboard) && (Focus == SetupFocusContent) && LaIsActive (&Ui)) {
++          int Next = LaMove ((int)DashboardSelection, (int)ModernSetupDashboardVisibleQuickCardCount (), 3);
++          if (Next < 0) Focus = SetupFocusNav;
++          else DashboardSelection = (UINTN)Next;
++          Redraw = TRUE;
++          StatusMessage[0] = 0;
++          break;
++        }
+         if (Focus == SetupFocusNav) {
+           Page = ModernSetupMoveTopNavPage (Page, TRUE);
+           mModernSetupLanguageDropdownOpen = FALSE;
+--- a/Application/ModernSetupApp/ModernSetupApp.inf
++++ b/Application/ModernSetupApp/ModernSetupApp.inf
+@@ -17,6 +17,9 @@
+   ENTRY_POINT                    = UefiMain
+ 
+ [Sources]
++  LoongsonUi.c
++  LoongsonUi.h
++  LoongsonGlue.c
+   ModernSetupApp.c
+   ModernSetupAppActions.c
+   ModernSetupAppBackground.c
+--- a/Application/ModernSetupApp/ModernSetupAppActions.c
++++ b/Application/ModernSetupApp/ModernSetupAppActions.c
+@@ -149,6 +149,16 @@
+     return FALSE;
+   }
+ 
++  if (LaIsActive (Ui)) {
++    VisibleCount = ModernSetupDashboardVisibleQuickCardCount ();
++    for (Index = 0; Index < VisibleCount; ++Index) {
++      if (LaInside (Ui, LaCard ((int)Index, (int)VisibleCount), X, Y)) {
++        *Card = Index;
++        return TRUE;
++      }
++    }
++    return FALSE;
++  }
+   if (!ModernSetupGetDashboardQuickGrid (Ui, mModernSetupPreferences.DashboardDensity, &Grid) ||
+       !Grid.Visible || (Grid.CardsPerRow == 0))
+   {
+@@ -404,6 +414,10 @@
+   if (AllowPreviewPane) {
+     Layout->RowHeight = Compact ? 34 : 38;
+     Layout->RowStride = Layout->RowHeight + 4;
++  }
++  if (LaIsActive (Ui) && (Ui->Height >= 860)) {
++    Layout->RowHeight = AllowPreviewPane ? (Compact ? 48 : 58) : (Compact ? 66 : 76);
++    Layout->RowStride = Layout->RowHeight + (Compact ? 6 : 10);
+   }
+   Layout->HorizontalPad = Compact ? 14 : 20;
+   TitleArea             = SETUP_LIST_TITLE_HEIGHT;
+--- a/Application/ModernSetupApp/ModernSetupAppChrome.c
++++ b/Application/ModernSetupApp/ModernSetupAppChrome.c
+@@ -633,6 +633,10 @@
+     return;
+   }
+ 
++  if (LaIsActive (Ui)) {
++    LaRefresh (Ui);
++    return;
++  }
+   if (EFI_ERROR (gRT->GetTime (&Time, NULL)) ||
+       (Time.Year < 1900) || (Time.Year > 9999) ||
+       (Time.Month == 0) || (Time.Month > 12) ||
+@@ -768,6 +772,15 @@
+     return FALSE;
+   }
+ 
++  if (LaIsActive (Ui)) {
++    for (Index = 0; Index < ARRAY_SIZE (mTopLevelPages); ++Index) {
++      if (LaInside (Ui, LaTab ((int)Index), X, Y)) {
++        *Hit = mTopLevelPages[Index];
++        return TRUE;
++      }
++    }
++    return FALSE;
++  }
+   if ((Y < TOP_BAR_HEIGHT) || (Y >= (TOP_BAR_HEIGHT + TAB_BAR_HEIGHT))) {
+     return FALSE;
+   }
+@@ -844,6 +857,25 @@
+     return FALSE;
+   }
+ 
++  if (LaIsActive (Ui)) {
++    TopLevelPage = ModernSetupGetTopLevelPage (Page);
++    if (TopLevelPage == PageDashboard) {
++      Destinations = MainDestinations;
++      GroupCount = ARRAY_SIZE (MainDestinations);
++    } else if (TopLevelPage == PageDevices) {
++      Destinations = AdvancedDestinations;
++      GroupCount = ARRAY_SIZE (AdvancedDestinations);
++    } else {
++      return FALSE;
++    }
++    for (Index = 0; Index < GroupCount; ++Index) {
++      if (LaInside (Ui, LaRail ((int)Index), X, Y)) {
++        *Hit = Destinations[Index];
++        return TRUE;
++      }
++    }
++    return FALSE;
++  }
+   Rail = (MODERN_UI_RECT){
+            ModernSetupSecondaryNavX (Ui),
+            TOP_BAR_HEIGHT + TAB_BAR_HEIGHT + PAGE_TITLE_HEIGHT,
+@@ -1111,6 +1143,9 @@
+   UINTN  X;
+   UINTN  Width;
+ 
++  if (LaIsActive (Ui)) {
++    return LaPhysical (Ui, LaArea ());
++  }
+   X     = SCREEN_MARGIN;
+   Width = Ui->Width - (SCREEN_MARGIN * 2);
+   if (ModernSetupSecondaryNavCanFit (Ui) && (Width > (MODERN_SETUP_SECONDARY_NAV_WIDTH + MODERN_SETUP_SECONDARY_NAV_GAP + 320))) {
+--- a/Application/ModernSetupApp/ModernSetupAppInternal.h
++++ b/Application/ModernSetupApp/ModernSetupAppInternal.h
+@@ -827,4 +827,14 @@
+   VOID
+   );
+ 
++#include "LoongsonUi.h"
++BOOLEAN LaIsActive (MODERN_UI_RENDER_CONTEXT *Ui);
++BOOLEAN LaStart (MODERN_UI_RENDER_CONTEXT *Ui, SETUP_PAGE Page, SETUP_FOCUS Focus, UINTN Selection);
++VOID LaEnd (MODERN_UI_RENDER_CONTEXT *Ui, CONST MODERN_UI_THEME *Theme, CONST CHAR16 *Message);
++VOID LaAppRow (MODERN_UI_RECT R, CONST CHAR16 *Title, CONST CHAR16 *Detail, CONST CHAR16 *State, BOOLEAN Selected);
++VOID LaAppPanel (MODERN_UI_RECT R);
++MODERN_UI_RECT LaPhysical (MODERN_UI_RENDER_CONTEXT *Ui, LA_BOX Design);
++BOOLEAN LaInside (MODERN_UI_RENDER_CONTEXT *Ui, LA_BOX Design, UINTN X, UINTN Y);
++VOID LaRefresh (MODERN_UI_RENDER_CONTEXT *Ui);
++
+ #endif
+--- a/Application/ModernSetupApp/ModernSetupAppPages.c
++++ b/Application/ModernSetupApp/ModernSetupAppPages.c
+@@ -303,6 +303,11 @@
+   MODERN_UI_RECT Row = { Layout->RowX, Top, Layout->RowWidth, Layout->RowHeight };
+   EFI_GRAPHICS_OUTPUT_BLT_PIXEL Background = Selected ? Theme->SelectedBand : Theme->Surface;
+ 
++  if (LaIsActive (Ui)) {
++    LaAppRow (Row, Title, Detail, State, Selected);
++    return;
++  }
++
+   ModernUiFillRect (Ui, Row, Background);
+   if (Selected) {
+     ModernUiFillRect (Ui, (MODERN_UI_RECT){ Row.X, Top, 4, Row.Height }, Theme->AccentYellow);
+@@ -354,8 +359,12 @@
+     return;
+   }
+ 
+-  ModernUiDrawPanel (Ui, Layout.Panel, Theme);
+-  ModernUiDrawFocusFrame (Ui, Layout.Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
++  if (LaIsActive (Ui)) {
++    LaAppPanel (Layout.Panel);
++  } else {
++    ModernUiDrawPanel (Ui, Layout.Panel, Theme);
++    ModernUiDrawFocusFrame (Ui, Layout.Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
++  }
+   ModernUiDrawTextFit (Ui, Layout.RowX, Layout.Panel.Y + 11, Layout.RowWidth,
+     ModernSetupCatalogUi (L"Enter to boot    N to set BootNext    C to clear", L"回车启动    N 设为下次启动    C 清除"),
+     Theme->Text, Theme->Surface);
+@@ -831,8 +840,12 @@
+   if (!ModernSetupGetPageListLayout (Ui, mModernSetupPreferences.DashboardDensity, MAX_DEVICE_ROWS, TRUE, &Layout)) {
+     return;
+   }
+-  ModernUiDrawPanel (Ui, Layout.Panel, Theme);
+-  ModernUiDrawFocusFrame (Ui, Layout.Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
++  if (LaIsActive (Ui)) {
++    LaAppPanel (Layout.Panel);
++  } else {
++    ModernUiDrawPanel (Ui, Layout.Panel, Theme);
++    ModernUiDrawFocusFrame (Ui, Layout.Panel, (BOOLEAN)(Focus == SetupFocusContent), Theme);
++  }
+   Entries = NULL;
+   Status = ModernSetupGetCachedDeviceEntries (&Entries, &EntryCount);
+   if (EFI_ERROR (Status) || (EntryCount == 0)) {
+@@ -2261,17 +2274,21 @@
+   IN CONST CHAR16              *StatusMessage
+   )
+ {
+-  BOOLEAN HasBackground;
+-
+-  HasBackground = ModernSetupDrawPageBase (Ui, Theme, Page);
+-  Ui->TransparentText = HasBackground;
+-  ModernSetupDrawHeader (Ui, Theme, HasBackground);
+-  ModernSetupDrawTabs (Ui, Theme, Page, Focus);
+-  ModernSetupDrawPageTitle (Ui, Theme, Page);
++  BOOLEAN HasBackground = FALSE;
++  BOOLEAN Education = LaStart (Ui, Page, Focus, DashboardSelection);
++
++  Ui->TransparentText = FALSE;
++  if (!Education) {
++    HasBackground = ModernSetupDrawPageBase (Ui, Theme, Page);
++    Ui->TransparentText = HasBackground;
++    ModernSetupDrawHeader (Ui, Theme, HasBackground);
++    ModernSetupDrawTabs (Ui, Theme, Page, Focus);
++    ModernSetupDrawPageTitle (Ui, Theme, Page);
++  }
+ 
+   switch (Page) {
+     case PageDashboard:
+-      ModernSetupDrawDashboard (Ui, Theme, Focus, DashboardSelection, HasBackground);
++      if (!Education) ModernSetupDrawDashboard (Ui, Theme, Focus, DashboardSelection, HasBackground);
+       break;
+     case PageCatalog:
+       ModernSetupDrawCatalog (Ui, Theme, Focus);
+@@ -2319,7 +2336,8 @@
+       break;
+   }
+ 
+-  ModernSetupDrawFooter (Ui, Theme, Focus, StatusMessage);
++  if (Education) LaEnd (Ui, Theme, StatusMessage);
++  else ModernSetupDrawFooter (Ui, Theme, Focus, StatusMessage);
+   Ui->TransparentText = FALSE;
+   // The EngineLib destructor releases the immutable backdrop on exit.
+ }
+--- a/Include/ModernUi/ModernUiRenderer.h
++++ b/Include/ModernUi/ModernUiRenderer.h
+@@ -746,4 +746,8 @@
+   IN UINT8                                Alpha
+   );
+ 
++// Only the in-progress frame is writable. Present through the GOP path.
++UINT32 *ModernUiFramePixels (MODERN_UI_RENDER_CONTEXT *Context);
++VOID ModernUiEndRegion (MODERN_UI_RECT R);
++
+ #endif
+--- a/Library/ModernUiEngineLib/ModernUiEngineLib.c
++++ b/Library/ModernUiEngineLib/ModernUiEngineLib.c
+@@ -861,6 +861,8 @@
+   }
+ 
+   Status = gRT->GetTime (&Time, NULL);
++  if (!EFI_ERROR (Status) && !((Time.Year >= 1900) && (Time.Year <= 9999) && (Time.Month >= 1) && (Time.Month <= 12) &&
++      (Time.Day >= 1) && (Time.Day <= 31) && (Time.Hour < 24) && (Time.Minute < 60) && (Time.Second < 60))) return EFI_NOT_READY;
+   if (EFI_ERROR (Status)) {
+     return Status;
+   }
+@@ -958,7 +960,8 @@
+ 
+   ProductEnd = LeftEdge + ModernUiMeasureText (ProductName);
+   TimeStart  = RightEdge;
+-  if (!EFI_ERROR (gRT->GetTime (&Time, NULL))) {
++  if (!EFI_ERROR (gRT->GetTime (&Time, NULL)) && (Time.Year >= 1900) && (Time.Year <= 9999) && (Time.Month >= 1) && (Time.Month <= 12) &&
++      (Time.Day >= 1) && (Time.Day <= 31) && (Time.Hour < 24) && (Time.Minute < 60) && (Time.Second < 60)) {
+     UnicodeSPrint (
+       TimeText,
+       sizeof (TimeText),
+--- a/Library/ModernUiLvglRendererLib/ModernUiRendererLib.c
++++ b/Library/ModernUiLvglRendererLib/ModernUiRendererLib.c
+@@ -1736,3 +1736,20 @@
+   BltCanvasRegion (Rect.X, Rect.Y, Rect.Width, Rect.Height);
+   return EFI_SUCCESS;
+ }
++
++UINT32 *
++ModernUiFramePixels (MODERN_UI_RENDER_CONTEXT *Context)
++{
++  if (!mBuildingFrame || !mLvglReady || (Context == NULL) ||
++      (Context->Width != mCanvasW) || (Context->Height != mCanvasH)) {
++    return NULL;
++  }
++  return (UINT32 *)(VOID *)mCanvasBuf;
++}
++
++VOID
++ModernUiEndRegion (MODERN_UI_RECT R)
++{
++  mBuildingFrame = FALSE;
++  BltCanvasRegion (R.X, R.Y, R.Width, R.Height);
++}
+--- a/Library/ModernUiThemeLib/ModernUiThemeLib.c
++++ b/Library/ModernUiThemeLib/ModernUiThemeLib.c
+@@ -15,69 +15,69 @@
+ #define RGB(r, g, b)  { (b), (g), (r), 0 }
+ 
+ STATIC CONST MODERN_UI_THEME  mOrangeTheme = {
+-  RGB (0x02, 0x02, 0x02),  // Background
+-  RGB (0x07, 0x08, 0x09),  // Surface
+-  RGB (0x0E, 0x0E, 0x0D),  // SurfaceRaised
+-  RGB (0x1D, 0x1D, 0x1B),  // Border
+-  RGB (0xFF, 0x6A, 0x00),  // Accent
+-  RGB (0x4A, 0x18, 0x05),  // AccentSoft
+-  RGB (0xF5, 0xF3, 0xEE),  // Text
+-  RGB (0x9B, 0x9A, 0x95),  // MutedText
+-  RGB (0xFF, 0xD2, 0x00),  // Warning
+-  RGB (0x68, 0xD3, 0x84),  // Success
+-  RGB (0x00, 0x00, 0x00),  // BackgroundBlack
+-  RGB (0x1E, 0x0E, 0x06),  // HeaderPattern
+-  RGB (0xFF, 0x6A, 0x00),  // AccentOrange
+-  RGB (0xFF, 0xE1, 0x00),  // AccentYellow
+-  RGB (0xFF, 0x8A, 0x14),  // GlowOrange
+-  RGB (0x7A, 0x25, 0x04),  // SelectedBand
+-  RGB (0xF2, 0x66, 0x00),  // PopupBorder
+-  RGB (0xFF, 0xD2, 0x00),  // WarningText
+-  RGB (0xD9, 0xD7, 0xCD)   // TelemetryText
++  RGB (0x0b, 0x10, 0x1a),  // Background
++  RGB (0x15, 0x1d, 0x2a),  // Surface
++  RGB (0x1d, 0x28, 0x38),  // SurfaceRaised
++  RGB (0x30, 0x3d, 0x50),  // Border
++  RGB (0xfc, 0x72, 0x47),  // Accent
++  RGB (0x45, 0x21, 0x2e),  // AccentSoft
++  RGB (0xf5, 0xf8, 0xfc),  // Text
++  RGB (0xaf, 0xbd, 0xd0),  // MutedText
++  RGB (0xff, 0xad, 0x69),  // Warning
++  RGB (0x5a, 0xd7, 0xbf),  // Success
++  RGB (0x0a, 0x10, 0x18),  // BackgroundBlack
++  RGB (0x11, 0x19, 0x25),  // HeaderPattern
++  RGB (0xfc, 0x72, 0x47),  // AccentOrange
++  RGB (0xff, 0x89, 0x90),  // AccentYellow
++  RGB (0xff, 0x58, 0x61),  // GlowOrange
++  RGB (0x45, 0x23, 0x32),  // SelectedBand
++  RGB (0xfb, 0x50, 0x5f),  // PopupBorder
++  RGB (0xff, 0xc4, 0x87),  // WarningText
++  RGB (0xcd, 0xd8, 0xec)   // TelemetryText
+ };
+ 
+ STATIC CONST MODERN_UI_THEME  mRedTheme = {
+-  RGB (0x0A, 0x0A, 0x0A),  // Background
+-  RGB (0x13, 0x13, 0x13),  // Surface
+-  RGB (0x1C, 0x1C, 0x1C),  // SurfaceRaised
+-  RGB (0x55, 0x55, 0x55),  // Border
+-  RGB (0xC9, 0x10, 0x18),  // Accent
+-  RGB (0x58, 0x0B, 0x10),  // AccentSoft
+-  RGB (0xF2, 0xF2, 0xF0),  // Text
+-  RGB (0xA7, 0xA7, 0xA2),  // MutedText
+-  RGB (0xF4, 0xC4, 0x00),  // Warning
+-  RGB (0x68, 0xD3, 0x84),  // Success
+-  RGB (0x05, 0x05, 0x05),  // BackgroundBlack
+-  RGB (0x3A, 0x05, 0x08),  // HeaderPattern
+-  RGB (0xD6, 0x12, 0x1B),  // AccentOrange
+-  RGB (0xF6, 0xC8, 0x00),  // AccentYellow
+-  RGB (0xFF, 0x42, 0x30),  // GlowOrange
+-  RGB (0x5C, 0x0B, 0x10),  // SelectedBand
+-  RGB (0xF0, 0xB8, 0x00),  // PopupBorder
+-  RGB (0xF6, 0xC8, 0x00),  // WarningText
+-  RGB (0xE1, 0xE1, 0xDC)   // TelemetryText
++  RGB (0x0b, 0x10, 0x1a),  // Background
++  RGB (0x15, 0x1d, 0x2a),  // Surface
++  RGB (0x1d, 0x28, 0x38),  // SurfaceRaised
++  RGB (0x30, 0x3d, 0x50),  // Border
++  RGB (0xff, 0x48, 0x53),  // Accent
++  RGB (0x45, 0x21, 0x2e),  // AccentSoft
++  RGB (0xf5, 0xf8, 0xfc),  // Text
++  RGB (0xaf, 0xbd, 0xd0),  // MutedText
++  RGB (0xff, 0xad, 0x69),  // Warning
++  RGB (0x5a, 0xd7, 0xbf),  // Success
++  RGB (0x0a, 0x10, 0x18),  // BackgroundBlack
++  RGB (0x11, 0x19, 0x25),  // HeaderPattern
++  RGB (0xff, 0x48, 0x53),  // AccentOrange
++  RGB (0xff, 0x89, 0x90),  // AccentYellow
++  RGB (0xff, 0x58, 0x61),  // GlowOrange
++  RGB (0x45, 0x23, 0x32),  // SelectedBand
++  RGB (0xfb, 0x50, 0x5f),  // PopupBorder
++  RGB (0xff, 0xc4, 0x87),  // WarningText
++  RGB (0xcd, 0xd8, 0xec)   // TelemetryText
+ };
+ 
+ STATIC CONST MODERN_UI_THEME  mGraphiteGoldTheme = {
+-  RGB (0x03, 0x04, 0x04),  // Background
+-  RGB (0x0A, 0x0B, 0x0C),  // Surface
+-  RGB (0x13, 0x13, 0x12),  // SurfaceRaised
+-  RGB (0x3A, 0x34, 0x28),  // Border
+-  RGB (0xC7, 0x9A, 0x3A),  // Accent
+-  RGB (0x3C, 0x2B, 0x10),  // AccentSoft
+-  RGB (0xF2, 0xEC, 0xDE),  // Text
+-  RGB (0xA8, 0xA0, 0x90),  // MutedText
+-  RGB (0xD9, 0xB5, 0x55),  // Warning
+-  RGB (0x72, 0xC9, 0x8A),  // Success
+-  RGB (0x00, 0x00, 0x00),  // BackgroundBlack
+-  RGB (0x24, 0x1B, 0x0E),  // HeaderPattern
+-  RGB (0xC7, 0x9A, 0x3A),  // AccentOrange
+-  RGB (0xE8, 0xCB, 0x7A),  // AccentYellow
+-  RGB (0xF0, 0xC6, 0x58),  // GlowOrange
+-  RGB (0x4A, 0x36, 0x16),  // SelectedBand
+-  RGB (0xD8, 0xB1, 0x5A),  // PopupBorder
+-  RGB (0xE8, 0xCB, 0x7A),  // WarningText
+-  RGB (0xE6, 0xDE, 0xCF)   // TelemetryText
++  RGB (0x0b, 0x10, 0x1a),  // Background
++  RGB (0x15, 0x1d, 0x2a),  // Surface
++  RGB (0x1d, 0x28, 0x38),  // SurfaceRaised
++  RGB (0x30, 0x3d, 0x50),  // Border
++  RGB (0xf1, 0xb6, 0x68),  // Accent
++  RGB (0x45, 0x21, 0x2e),  // AccentSoft
++  RGB (0xf5, 0xf8, 0xfc),  // Text
++  RGB (0xaf, 0xbd, 0xd0),  // MutedText
++  RGB (0xff, 0xad, 0x69),  // Warning
++  RGB (0x5a, 0xd7, 0xbf),  // Success
++  RGB (0x0a, 0x10, 0x18),  // BackgroundBlack
++  RGB (0x11, 0x19, 0x25),  // HeaderPattern
++  RGB (0xf1, 0xb6, 0x68),  // AccentOrange
++  RGB (0xff, 0xda, 0x95),  // AccentYellow
++  RGB (0xff, 0x58, 0x61),  // GlowOrange
++  RGB (0x45, 0x33, 0x22),  // SelectedBand
++  RGB (0xfb, 0x50, 0x5f),  // PopupBorder
++  RGB (0xff, 0xc4, 0x87),  // WarningText
++  RGB (0xcd, 0xd8, 0xec)   // TelemetryText
+ };
+ 
+ /**
