@@ -1,0 +1,27 @@
+## @file
+#  Handle unaligned scalar integer accesses in the Education Pi CPU driver.
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+[Defines]
+  INF_VERSION    = 1.29
+  BASE_NAME      = LoongsonAlignmentLib
+  FILE_GUID      = 8a65a1d3-cbc5-4310-a070-ecb6752ac79a
+  MODULE_TYPE    = DXE_DRIVER
+  VERSION_STRING = 1.0
+  LIBRARY_CLASS  = NULL|DXE_DRIVER
+  CONSTRUCTOR    = LoongsonAlignmentInitialize
+
+[Sources.LOONGARCH64]
+  LoongsonAlignment.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  BaseMemoryLib
+  CpuExceptionHandlerLib
+  PcdLib
+
+[FixedPcd]
+  gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageVariableBase64

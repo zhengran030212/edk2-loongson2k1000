@@ -459,6 +459,7 @@
   UefiCpuPkg/CpuDxe/CpuDxe.inf {
     <LibraryClasses>
       CpuMmuLib | Platform/Loongson/Loongson2K1000Pkg/Library/LoongsonCpuMmuLib/LoongsonCpuMmuLib.inf
+      NULL|Platform/Loongson/Loongson2K1000Pkg/Library/LoongsonAlignmentLib/LoongsonAlignmentLib.inf
   }
   MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
   MdeModulePkg/Universal/MonotonicCounterRuntimeDxe/MonotonicCounterRuntimeDxe.inf
