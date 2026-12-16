@@ -26,6 +26,8 @@
 [Sources]
   PlatformBm.c
   PlatformBm.h
+  OsHandoff.c
+  OsHandoff.h
 
 [Packages]
   EmbeddedPkg/EmbeddedPkg.dec
@@ -43,6 +45,8 @@
   DebugLib
   LoongsonBootLogLib
   DevicePathLib
+  FdtLib
+  PciLib
   MemoryAllocationLib
   PcdLib
   HobLib

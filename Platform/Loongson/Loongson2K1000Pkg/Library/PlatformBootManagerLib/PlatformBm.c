@@ -37,6 +37,7 @@
 #include <Library/PlatformBootManagerCommonLib.h>
 
 #include "PlatformBm.h"
+#include "OsHandoff.h"
 
 //
 // Stable FV file device path for the graphical setup application, registered as the
@@ -1183,13 +1184,14 @@ ConnectOnboardConsole (
   IN CONST CHAR16  *ReportText
   )
 {
-  EFI_PCI_IO_PROTOCOL  *PciIo;
-  EFI_STATUS           Status;
-  UINTN                Segment;
-  UINTN                Bus;
-  UINTN                Device;
-  UINTN                Function;
-  VOID                 *Interface;
+  EFI_PCI_IO_PROTOCOL           *PciIo;
+  EFI_STATUS                    Status;
+  UINTN                         Segment;
+  UINTN                         Bus;
+  UINTN                         Device;
+  UINTN                         Function;
+  VOID                          *Interface;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
 
   Status = gBS->HandleProtocol (Handle, &gEfiPciIoProtocolGuid, (VOID **)&PciIo);
   if (EFI_ERROR (Status) || (DevicePathFromHandle (Handle) == NULL)) {
@@ -1208,6 +1210,11 @@ ConnectOnboardConsole (
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_WARN, "%a: no graphics text output: %r\n", __func__, Status));
     return;
+  }
+
+  Status = gBS->HandleProtocol (Handle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop);
+  if (!EFI_ERROR (Status)) {
+    PlatformPreferLocalOsConsole (Gop);
   }
 
   // ConPlatform may have checked the path before the console variables
@@ -1274,6 +1281,7 @@ PlatformBootManagerAfterConsole (
   // Connect the purported boot devices.
   //
   EfiBootManagerConnectAll ();
+  PlatformSetIntegratedInterruptPins ();
 
   // The display may have been dispatched during ConnectAll. Finish the
   // console before selecting its text geometry and painting the splash.
